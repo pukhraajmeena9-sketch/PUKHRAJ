@@ -1,0 +1,6 @@
+{
+  "name": "PUKHRAJ Team",
+  "description": "100-Day Challenge tracker, 6-stage prospect funnel, and training system connected with Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

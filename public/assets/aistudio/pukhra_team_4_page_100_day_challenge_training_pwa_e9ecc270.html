@@ -1,0 +1,2239 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+    <meta name="theme-color" content="#0b1120">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="PUKHRA Team">
+    <meta name="mobile-web-app-capable" content="yes">
+    <title>PUKHRA Team</title>
+    <style>
+        /* ==========================================================================
+           1. DESIGN TOKENS & BOLD 3D TACTILE THEME (ZERO EXTERNAL DEPENDENCIES)
+           ========================================================================== */
+        :root {
+            --bg-dark: #0b1120;
+            --bg-surface: #111827;
+            --card-light: #ffffff;
+            --card-tint: #f8fafc;
+            --text-dark: #0f172a;
+            --text-muted: #475569;
+            --text-light: #f8fafc;
+            --border-subtle: #cbd5e1;
+
+            /* 3D Tactile Accents */
+            --gold-top: #fbbf24;
+            --gold-bottom: #b45309;
+            --blue-top: #3b82f6;
+            --blue-bottom: #1d4ed8;
+            --cyan-top: #06b6d4;
+            --cyan-bottom: #0e7490;
+            --amber-top: #f59e0b;
+            --amber-bottom: #b45309;
+            --purple-top: #8b5cf6;
+            --purple-bottom: #6d28d9;
+            --green-top: #10b981;
+            --green-bottom: #047857;
+            --rose-top: #f43f5e;
+            --rose-bottom: #be123c;
+
+            --radius-xl: 20px;
+            --radius-lg: 14px;
+            --radius-md: 10px;
+            --font-main: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            font-family: var(--font-main);
+            background: radial-gradient(circle at top, #1e293b 0%, #0b1120 75%);
+            color: var(--text-light);
+            min-height: 100vh;
+            overflow-x: hidden;
+            line-height: 1.45;
+        }
+
+        /* ==========================================================================
+           2. HEADER & 3-TAB NAVIGATION BAR
+           ========================================================================== */
+        .app-header {
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            background: rgba(11, 17, 32, 0.94);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-bottom: 2px solid rgba(251, 191, 36, 0.35);
+            padding: 12px 16px;
+        }
+
+        .header-top-row {
+            max-width: 1120px;
+            margin: 0 auto 12px auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .brand-title {
+            font-size: clamp(1.35rem, 4vw, 1.85rem);
+            font-weight: 900;
+            letter-spacing: 0.04em;
+            background: linear-gradient(135deg, #fef08a 0%, #fbbf24 50%, #f59e0b 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 0 2px 12px rgba(251, 191, 36, 0.25);
+        }
+
+        .lang-toggle-btn {
+            background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+            color: #f8fafc;
+            border: 1px solid #475569;
+            border-bottom: 4px solid #0f172a;
+            border-radius: 999px;
+            padding: 8px 16px;
+            font-size: 0.9rem;
+            font-weight: 800;
+            cursor: pointer;
+            transition: transform 0.1s ease;
+        }
+
+        .lang-toggle-btn:active {
+            transform: translateY(2px);
+            border-bottom-width: 2px;
+        }
+
+        .nav-tabs {
+            max-width: 1120px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+        }
+
+        .nav-tab {
+            background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+            color: #cbd5e1;
+            border: 1px solid #334155;
+            border-bottom: 4px solid #020617;
+            border-radius: var(--radius-md);
+            padding: 11px 6px;
+            font-size: clamp(0.78rem, 2.3vw, 0.96rem);
+            font-weight: 800;
+            cursor: pointer;
+            text-align: center;
+            transition: all 0.15s ease;
+        }
+        .btn-delete:active {
+            transform: translateY(2px);
+        }
+
+        /* ==========================================================================
+           8. TRAINING PAGE (TRAINER LOG, 20 DAYS CHECKLIST & 18-POINT SOP)
+           ========================================================================== */
+        .training-hero {
+            background: linear-gradient(145deg, #be123c 0%, #881337 100%);
+            border: 2px solid #fda4af;
+            border-bottom: 7px solid #4c0519;
+            border-radius: var(--radius-xl);
+            padding: 18px 20px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .training-hero h2 {
+            font-size: clamp(1.25rem, 4vw, 1.65rem);
+            font-weight: 900;
+            color: #ffffff;
+        }
+
+        .training-subtabs {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+
+        .subtab-btn {
+            background: #1e293b;
+            color: #e2e8f0;
+            border: 2px solid #334155;
+            border-bottom: 4px solid #020617;
+            border-radius: var(--radius-md);
+            padding: 11px 8px;
+            font-size: clamp(0.8rem, 2.4vw, 0.95rem);
+            font-weight: 900;
+            cursor: pointer;
+            text-align: center;
+            font-family: inherit;
+        }
+
+        .subtab-btn.active {
+            background: linear-gradient(180deg, #f43f5e 0%, #e11d48 100%);
+            color: #ffffff;
+            border-color: #fda4af;
+            border-bottom-color: #9f1239;
+        }
+
+        .training-panel {
+            display: none;
+        }
+
+        .training-panel.active {
+            display: block;
+        }
+
+        .trainer-log-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .trainer-row-card {
+            background: #f8fafc;
+            border: 2px solid #cbd5e1;
+            border-bottom: 5px solid #94a3b8;
+            border-radius: var(--radius-lg);
+            padding: 14px;
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
+        }
+
+        @media (min-width: 768px) {
+            .trainer-row-card {
+                grid-template-columns: 1.3fr 1.2fr auto;
+                align-items: center;
+            }
+        }
+
+        .trainer-module-title {
+            font-size: 1.05rem;
+            font-weight: 900;
+            color: #0f172a;
+        }
+
+        .trainer-module-sub {
+            font-size: 0.82rem;
+            font-weight: 700;
+            color: #475569;
+        }
+
+        .trainer-row-card .input-3d {
+            margin-bottom: 0;
+            padding: 10px 12px;
+        }
+
+        .check-toggle-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: #e2e8f0;
+            color: #0f172a;
+            padding: 10px 14px;
+            border-radius: var(--radius-md);
+            border-bottom: 4px solid #94a3b8;
+            font-weight: 900;
+            font-size: 0.92rem;
+            cursor: pointer;
+            user-select: none;
+            white-space: nowrap;
+        }
+
+        .check-toggle-label.done {
+            background: #dcfce7;
+            color: #065f46;
+            border-bottom-color: #10b981;
+        }
+
+        .big-checkbox {
+            width: 22px;
+            height: 22px;
+            accent-color: #10b981;
+            cursor: pointer;
+        }
+
+        .checklist-table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 620px;
+            font-size: 0.94rem;
+        }
+
+        .checklist-table thead th {
+            background: #0f172a;
+            color: #fbbf24;
+            font-weight: 900;
+            padding: 13px 10px;
+            text-align: left;
+            border-bottom: 3px solid #f59e0b;
+        }
+
+        .checklist-table tbody td {
+            padding: 12px 10px;
+            border-bottom: 1px solid #e2e8f0;
+            font-weight: 800;
+            vertical-align: middle;
+        }
+
+        .checklist-table tbody tr.row-completed {
+            background: #f0fdf4;
+        }
+
+        .date-chip {
+            display: inline-block;
+            background: #e0f2fe;
+            color: #0369a1;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            font-weight: 900;
+            white-space: nowrap;
+        }
+
+        .sop-footer-banner {
+            background: #0f172a;
+            color: #fbbf24;
+            text-align: center;
+            padding: 14px;
+            font-weight: 900;
+            font-size: 0.92rem;
+            letter-spacing: 0.03em;
+        }
+
+        /* ==========================================================================
+           9. CUSTOM TOAST & MODAL (NO alert() OR confirm())
+           ========================================================================== */
+        .main-container {
+            max-width: 1120px;
+            margin: 0 auto;
+            padding: 18px 14px 48px 14px;
+        }
+
+        .page-section {
+            display: none;
+            animation: fadeSlideUp 0.25s ease-out;
+        }
+
+        .page-section.active {
+            display: block;
+        }
+
+        @keyframes fadeSlideUp {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .stack-lg {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        /* ==========================================================================
+           4. 100-DAY CHALLENGE 3D REVERSE COUNTDOWN (100 → 0, ZERO BUTTONS)
+           ========================================================================== */
+        .countdown-hero {
+            background: linear-gradient(160deg, #1e293b 0%, #0f172a 100%);
+            border: 2px solid rgba(251, 191, 36, 0.45);
+            border-bottom: 8px solid #020617;
+            border-radius: var(--radius-xl);
+            padding: 22px 18px;
+            box-shadow: 0 18px 38px rgba(0, 0, 0, 0.55);
+            text-align: center;
+        }
+
+        .challenge-ribbon {
+            display: inline-block;
+            background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%);
+            color: #ffffff;
+            font-weight: 900;
+            font-size: clamp(0.85rem, 2.8vw, 1.05rem);
+            letter-spacing: 0.05em;
+            padding: 8px 18px;
+            border-radius: 999px;
+            border-bottom: 4px solid #7f1d1d;
+            margin-bottom: 18px;
+            box-shadow: 0 6px 16px rgba(239, 68, 68, 0.35);
+        }
+
+        .digital-3d-stage {
+            display: flex;
+            justify-content: center;
+            margin-bottom: 18px;
+        }
+
+        .flip-digit-box {
+            background: linear-gradient(180deg, #0f172a 0%, #020617 100%);
+            border: 3px solid #fbbf24;
+            border-bottom: 10px solid #92400e;
+            border-radius: 22px;
+            padding: 18px 36px;
+            min-width: 210px;
+            box-shadow:
+                inset 0 2px 10px rgba(255, 255, 255, 0.12),
+                0 14px 30px rgba(0, 0, 0, 0.65);
+            position: relative;
+        }
+
+        .flip-digit-box::after {
+            content: "";
+            position: absolute;
+            left: 10px;
+            right: 10px;
+            top: 50%;
+            height: 2px;
+            background: rgba(251, 191, 36, 0.22);
+            pointer-events: none;
+        }
+
+        .digit-number-3d {
+            font-size: clamp(4rem, 15vw, 6.2rem);
+            font-weight: 900;
+            line-height: 1;
+            background: linear-gradient(180deg, #ffffff 0%, #fde047 55%, #f59e0b 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            filter: drop-shadow(0 5px 0 #78350f);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .digit-caption {
+            margin-top: 8px;
+            font-size: 0.85rem;
+            font-weight: 800;
+            color: #fde68a;
+            letter-spacing: 0.06em;
+        }
+
+        .countdown-meta-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-bottom: 16px;
+        }
+
+        .mini-stat-3d {
+            background: rgba(30, 41, 59, 0.85);
+            border: 1px solid #334155;
+            border-bottom: 4px solid #020617;
+            border-radius: var(--radius-md);
+            padding: 10px 8px;
+        }
+
+        .mini-stat-val {
+            font-size: clamp(1.05rem, 3.5vw, 1.35rem);
+            font-weight: 900;
+            color: #38bdf8;
+        }
+
+        .mini-stat-lbl {
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: #94a3b8;
+            margin-top: 2px;
+        }
+
+        .bar-3d-outer {
+            width: 100%;
+            height: 20px;
+            background: #020617;
+            border: 2px solid #334155;
+            border-radius: 999px;
+            overflow: hidden;
+            box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.8);
+        }
+
+        .bar-3d-inner {
+            height: 100%;
+            background: linear-gradient(90deg, #f59e0b 0%, #10b981 100%);
+            border-radius: 999px;
+            transition: width 0.4s ease;
+            box-shadow: 0 0 12px rgba(16, 185, 129, 0.6);
+        }
+
+        /* ==========================================================================
+           5. DUAL LOGIN CARDS (CLEAN — NO SUBTITLES, NO GUEST LOGIN)
+           ========================================================================== */
+        .login-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 18px;
+        }
+
+        @media (min-width: 768px) {
+            .login-grid {
+                grid-template-columns: 1fr 1fr;
+            }
+        }
+
+        .tactile-card {
+            background: var(--card-light);
+            color: var(--text-dark);
+            border-radius: var(--radius-xl);
+            padding: 20px;
+            border: 2px solid #e2e8f0;
+            border-bottom: 8px solid #94a3b8;
+            box-shadow: 0 14px 30px rgba(0, 0, 0, 0.35);
+        }
+
+        .tactile-card.gold-theme {
+            background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+            border-color: #fcd34d;
+            border-bottom-color: #d97706;
+        }
+
+        .tactile-card.blue-theme {
+            background: linear-gradient(180deg, #eff6ff 0%, #dbeafe 100%);
+            border-color: #93c5fd;
+            border-bottom-color: #2563eb;
+        }
+
+        .role-badge {
+            display: inline-block;
+            background: #0f172a;
+            color: #fbbf24;
+            font-size: 0.75rem;
+            font-weight: 900;
+            letter-spacing: 0.08em;
+            padding: 5px 12px;
+            border-radius: 999px;
+            margin-bottom: 10px;
+        }
+
+        .blue-theme .role-badge {
+            background: #1d4ed8;
+            color: #ffffff;
+        }
+
+        .card-heading-lg {
+            font-size: 1.35rem;
+            font-weight: 900;
+            color: #0f172a;
+            margin-bottom: 14px;
+        }
+
+        .input-3d, .select-3d {
+            width: 100%;
+            padding: 13px 14px;
+            font-size: 1rem;
+            font-weight: 700;
+            color: #0f172a;
+            background: #ffffff;
+            border: 2px solid #cbd5e1;
+            border-bottom: 4px solid #94a3b8;
+            border-radius: var(--radius-md);
+            outline: none;
+            margin-bottom: 12px;
+            font-family: inherit;
+        }
+
+        .input-3d:focus, .select-3d:focus {
+            border-color: #2563eb;
+        }
+
+        .inline-add-row {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .inline-add-row .input-3d {
+            margin-bottom: 0;
+            flex: 1;
+        }
+
+        .btn-3d {
+            width: 100%;
+            padding: 14px 18px;
+            font-size: 1.05rem;
+            font-weight: 900;
+            border: none;
+            border-radius: var(--radius-md);
+            cursor: pointer;
+            transition: transform 0.1s ease, filter 0.15s ease;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            font-family: inherit;
+        }
+
+        .btn-3d:active {
+            transform: translateY(3px);
+        }
+
+        .btn-gold {
+            background: linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%);
+            color: #0f172a;
+            border-bottom: 5px solid #b45309;
+            box-shadow: 0 6px 16px rgba(245, 158, 11, 0.35);
+        }
+
+        .btn-blue {
+            background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+            color: #ffffff;
+            border-bottom: 5px solid #1e40af;
+            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
+        }
+
+        .btn-green {
+            background: linear-gradient(180deg, #10b981 0%, #059669 100%);
+            color: #ffffff;
+            border-bottom: 5px solid #065f46;
+            box-shadow: 0 6px 16px rgba(16, 185, 129, 0.35);
+        }
+
+        .btn-dark-sm {
+            width: auto;
+            padding: 12px 16px;
+            background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+            color: #fbbf24;
+            border-bottom: 4px solid #020617;
+            font-size: 0.95rem;
+            white-space: nowrap;
+        }
+
+        /* ==========================================================================
+           6. MASTER PAGE (ADMIN VIEW — CLEAN TABLE ONLY, NO STAGE CARDS)
+           ========================================================================== */
+        .master-banner {
+            background: linear-gradient(145deg, #1e293b 0%, #0f172a 100%);
+            border: 2px solid rgba(251, 191, 36, 0.4);
+            border-bottom: 6px solid #020617;
+            border-radius: var(--radius-xl);
+            padding: 20px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+        }
+
+        .admin-tag {
+            font-size: 0.78rem;
+            font-weight: 900;
+            color: #fbbf24;
+            letter-spacing: 0.08em;
+            margin-bottom: 4px;
+        }
+
+        .master-title {
+            font-size: clamp(1.25rem, 3.8vw, 1.7rem);
+            font-weight: 900;
+            color: #ffffff;
+        }
+
+        .master-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .master-actions .btn-3d {
+            width: auto;
+            padding: 11px 18px;
+            font-size: 0.95rem;
+        }
+
+        .table-card {
+            background: #ffffff;
+            color: #0f172a;
+            border-radius: var(--radius-xl);
+            border: 2px solid #cbd5e1;
+            border-bottom: 8px solid #64748b;
+            overflow: hidden;
+            box-shadow: 0 14px 32px rgba(0, 0, 0, 0.4);
+        }
+
+        .table-scroll {
+            width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .master-table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 680px;
+            font-size: 0.98rem;
+        }
+
+        .master-table thead th {
+            background: #0f172a;
+            color: #fbbf24;
+            font-weight: 900;
+            padding: 14px 12px;
+            text-align: center;
+            border-bottom: 3px solid #f59e0b;
+            white-space: nowrap;
+        }
+
+        .master-table thead th:first-child {
+            text-align: left;
+            padding-left: 18px;
+        }
+
+        .master-table tbody td {
+            padding: 13px 12px;
+            text-align: center;
+            font-weight: 800;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .master-table tbody td:first-child {
+            text-align: left;
+            padding-left: 18px;
+            color: #0f172a;
+            font-weight: 900;
+        }
+
+        .master-table tbody tr:nth-child(even) {
+            background: #f8fafc;
+        }
+
+        .master-table tbody tr:hover {
+            background: #eff6ff;
+        }
+
+        .count-pill {
+            display: inline-block;
+            min-width: 34px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-weight: 900;
+            font-size: 0.92rem;
+        }
+
+        .pill-info { background: #dbeafe; color: #1e40af; }
+        .pill-detail { background: #cffafe; color: #155e75; }
+        .pill-plan { background: #fef3c7; color: #92400e; }
+        .pill-complete { background: #ede9fe; color: #5b21b6; }
+        .pill-signup { background: #d1fae5; color: #065f46; }
+        .pill-training { background: #ffe4e6; color: #9f1239; }
+
+        .master-table tfoot td {
+            background: #dcfce7;
+            color: #064e3b;
+            font-weight: 900;
+            font-size: 1.05rem;
+            padding: 15px 12px;
+            text-align: center;
+            border-top: 3px solid #10b981;
+        }
+
+        .master-table tfoot td:first-child {
+            text-align: left;
+            padding-left: 18px;
+        }
+
+        .leader-link-btn {
+            background: none;
+            border: none;
+            color: #1d4ed8;
+            font-weight: 900;
+            font-size: 1rem;
+            cursor: pointer;
+            text-decoration: underline;
+            font-family: inherit;
+        }
+
+        /* ==========================================================================
+           7. TEAM LEADER PAGE (6-STAGE PROSPECT FUNNEL & AUTO-PROGRESSION)
+           ========================================================================== */
+        .leader-header-card {
+            background: linear-gradient(145deg, #1d4ed8 0%, #1e3a8a 100%);
+            border: 2px solid #93c5fd;
+            border-bottom: 7px solid #172554;
+            border-radius: var(--radius-xl);
+            padding: 18px 20px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .leader-header-card h2 {
+            font-size: clamp(1.25rem, 4vw, 1.65rem);
+            font-weight: 900;
+            color: #ffffff;
+        }
+
+        .leader-switch-select {
+            padding: 10px 14px;
+            border-radius: var(--radius-md);
+            border: 2px solid #bfdbfe;
+            font-weight: 800;
+            font-size: 0.95rem;
+            background: #ffffff;
+            color: #0f172a;
+        }
+
+        .prospect-form-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
+        }
+
+        @media (min-width: 768px) {
+            .prospect-form-grid {
+                grid-template-columns: 1.4fr 1.1fr 0.9fr 1.1fr auto;
+                align-items: center;
+            }
+            .prospect-form-grid .input-3d,
+            .prospect-form-grid .select-3d {
+                margin-bottom: 0;
+            }
+        }
+
+        .stage-filter-bar {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 6px;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .stage-pill-btn {
+            background: #1e293b;
+            color: #e2e8f0;
+            border: 2px solid #334155;
+            border-bottom: 4px solid #020617;
+            border-radius: 999px;
+            padding: 9px 15px;
+            font-size: 0.88rem;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-family: inherit;
+        }
+
+        .stage-pill-btn.active {
+            background: #fbbf24;
+            color: #0f172a;
+            border-color: #fde68a;
+            border-bottom-color: #b45309;
+        }
+
+        .stage-pill-count {
+            background: rgba(15, 23, 42, 0.2);
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-weight: 900;
+        }
+
+        .prospect-list {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 14px;
+        }
+
+        @media (min-width: 768px) {
+            .prospect-list {
+                grid-template-columns: 1fr 1fr;
+            }
+        }
+
+        .prospect-card {
+            background: #ffffff;
+            color: #0f172a;
+            border-radius: var(--radius-lg);
+            padding: 16px;
+            border: 2px solid #cbd5e1;
+            border-bottom: 6px solid #64748b;
+            box-shadow: 0 10px 22px rgba(0, 0, 0, 0.3);
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .prospect-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+        }
+
+        .prospect-name {
+            font-size: 1.18rem;
+            font-weight: 900;
+            color: #0f172a;
+        }
+
+        .prospect-phone {
+            font-size: 0.9rem;
+            font-weight: 700;
+            color: #475569;
+            margin-top: 2px;
+        }
+
+        .badges-wrap {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            justify-content: flex-end;
+        }
+
+        .zone-badge {
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 900;
+            text-transform: uppercase;
+        }
+
+        .zone-Hot { background: #fee2e2; color: #b91c1c; }
+        .zone-Warm { background: #fef3c7; color: #b45309; }
+        .zone-Cold { background: #e0f2fe; color: #0369a1; }
+        .zone-OB { background: #f3e8ff; color: #6b21a8; }
+
+        .stage-badge {
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 900;
+            background: #0f172a;
+            color: #fbbf24;
+        }
+
+        .prospect-note-box {
+            background: #f1f5f9;
+            border-left: 4px solid #3b82f6;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 0.88rem;
+            font-weight: 700;
+            color: #334155;
+        }
+
+        .prospect-actions {
+            display: grid;
+            grid-template-columns: 1fr 1.3fr auto;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .btn-normal {
+            background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
+            color: #ffffff;
+            border: none;
+            border-bottom: 4px solid #92400e;
+            border-radius: var(--radius-md);
+            padding: 11px 10px;
+            font-size: 0.9rem;
+            font-weight: 900;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        .btn-positive {
+            background: linear-gradient(180deg, #10b981 0%, #059669 100%);
+            color: #ffffff;
+            border: none;
+            border-bottom: 4px solid #065f46;
+            border-radius: var(--radius-md);
+            padding: 11px 10px;
+            font-size: 0.9rem;
+            font-weight: 900;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        .btn-delete {
+            background: #fee2e2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
+            border-bottom: 4px solid #ef4444;
+            border-radius: var(--radius-md);
+            padding: 10px 12px;
+            font-size: 0.9rem;
+            font-weight: 900;
+            cursor: pointer;
+        }
+
+        .btn-normal:active, .btn-positive:active, .btn-delete:active {
+            transform: translateY(2px);
+        }
+
+        /* ==========================================================================
+           8. CUSTOM TOAST & MODAL (NO alert() OR confirm())
+           ========================================================================== */
+        .toast-banner {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%) translateY(120px);
+            background: #0f172a;
+            color: #fbbf24;
+            border: 2px solid #fbbf24;
+            padding: 12px 22px;
+            border-radius: 999px;
+            font-weight: 900;
+            font-size: 0.95rem;
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+            z-index: 200;
+            transition: transform 0.25s ease;
+            text-align: center;
+            max-width: 92vw;
+        }
+
+        .toast-banner.show {
+            transform: translateX(-50%) translateY(0);
+        }
+
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(2, 6, 23, 0.78);
+            backdrop-filter: blur(4px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            z-index: 150;
+        }
+
+        .modal-backdrop.open {
+            display: flex;
+        }
+
+        .modal-box {
+            background: #ffffff;
+            color: #0f172a;
+            width: 100%;
+            max-width: 440px;
+            border-radius: var(--radius-xl);
+            padding: 22px;
+            border: 2px solid #cbd5e1;
+            border-bottom: 8px solid #475569;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.6);
+        }
+
+        .modal-title {
+            font-size: 1.2rem;
+            font-weight: 900;
+            margin-bottom: 12px;
+        }
+
+        .modal-btn-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 8px;
+        }
+
+        .empty-state {
+            background: rgba(30, 41, 59, 0.7);
+            border: 2px dashed #475569;
+            border-radius: var(--radius-lg);
+            padding: 28px 16px;
+            text-align: center;
+            color: #cbd5e1;
+            font-weight: 800;
+            font-size: 1rem;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- ======================================================================
+         TOP HEADER (ONLY 'PUKHRA Team' + LANGUAGE TOGGLE + 3 TABS)
+         ====================================================================== -->
+    <header class="app-header">
+        <div class="header-top-row">
+            <h1 class="brand-title">PUKHRA Team</h1>
+            <button type="button" id="langToggleBtn" class="lang-toggle-btn" onclick="toggleLanguage()">
+                English / हिन्दी
+            </button>
+        </div>
+
+        <nav class="nav-tabs" aria-label="Main Navigation">
+            <button type="button" id="tab-home" class="nav-tab active" onclick="navigateTo('home')" data-hi="Home" data-en="Home">
+                Home
+            </button>
+            <button type="button" id="tab-leader" class="nav-tab" onclick="navigateTo('leader')" data-hi="Leader" data-en="Leader">
+                Leader
+            </button>
+            <button type="button" id="tab-master" class="nav-tab" onclick="navigateTo('master')" data-hi="Master" data-en="Master">
+                Master
+            </button>
+            <button type="button" id="tab-training" class="nav-tab" onclick="navigateTo('training')" data-hi="Training / ट्रेनिंग" data-en="Training">
+                Training / ट्रेनिंग
+            </button>
+        </nav>
+    </header>
+
+    <!-- ======================================================================
+         MAIN APPLICATION WORKSPACE
+         ====================================================================== -->
+    <main class="main-container">
+
+        <!-- ==================================================================
+             SCREEN 1: HOME / LOGIN + 100-DAY REVERSE COUNTDOWN (100 → 0)
+             ================================================================== -->
+        <section id="page-home" class="page-section active stack-lg">
+
+            <!-- 100-Day Challenge Reverse Countdown (100 down to 0, zero buttons) -->
+            <div class="countdown-hero">
+                <div class="challenge-ribbon" data-hi="🔥 100 DAY CHALLENGE (100 → 0)" data-en="🔥 100 DAY CHALLENGE (100 → 0)">
+                    🔥 100 DAY CHALLENGE (100 → 0)
+                </div>
+
+                <div class="digital-3d-stage">
+                    <div class="flip-digit-box">
+                        <div id="countdownNumber" class="digit-number-3d">100</div>
+                        <div class="digit-caption" data-hi="शेष दिन (DAYS LEFT)" data-en="DAYS REMAINING">
+                            शेष दिन (DAYS LEFT)
+                        </div>
+                    </div>
+                </div>
+
+                <div class="countdown-meta-grid">
+                    <div class="mini-stat-3d">
+                        <div id="cdCompletedDays" class="mini-stat-val">0 / 100</div>
+                        <div class="mini-stat-lbl" data-hi="पूर्ण दिन" data-en="Days Done">पूर्ण दिन</div>
+                    </div>
+                    <div class="mini-stat-3d">
+                        <div id="cdCurrentDayLabel" class="mini-stat-val">100</div>
+                        <div class="mini-stat-lbl" data-hi="आज का काउंट" data-en="Current Count">आज का काउंट</div>
+                    </div>
+                    <div class="mini-stat-3d">
+                        <div id="cdPercentLabel" class="mini-stat-val">0%</div>
+                        <div class="mini-stat-lbl" data-hi="प्रगति" data-en="Progress">प्रगति</div>
+                    </div>
+                </div>
+
+                <div class="bar-3d-outer">
+                    <div id="cdProgressBar" class="bar-3d-inner" style="width: 0%;"></div>
+                </div>
+            </div>
+
+            <!-- Dual Login Cards (No Subtitles, No Guest Login) -->
+            <div class="login-grid">
+
+                <!-- Master Login Card -->
+                <div class="tactile-card gold-theme">
+                    <div class="role-badge">ADMIN ACCESS</div>
+                    <h2 class="card-heading-lg" data-hi="👑 Master Login (मास्टर लॉगिन)" data-en="👑 Master Login">
+                        👑 Master Login (मास्टर लॉगिन)
+                    </h2>
+                    <input
+                        type="password"
+                        id="masterPinInput"
+                        class="input-3d"
+                        inputmode="numeric"
+                        maxlength="8"
+                        autocomplete="off"
+                        placeholder="Master PIN दर्ज करें (1234)"
+                        data-hi-placeholder="Master PIN दर्ज करें (1234)"
+                        data-en-placeholder="Enter Master PIN (1234)"
+                    >
+                    <button type="button" class="btn-3d btn-gold" onclick="handleMasterLogin()" data-hi="👑 Master Dashboard खोलें" data-en="👑 Open Master Dashboard">
+                        👑 Master Dashboard खोलें
+                    </button>
+                </div>
+
+                <!-- Team Leader Login Card -->
+                <div class="tactile-card blue-theme">
+                    <div class="role-badge">TEAM LEADER ACCESS</div>
+                    <h2 class="card-heading-lg" data-hi="🚀 Team Leader Login (टीम लीडर लॉगिन)" data-en="🚀 Team Leader Login">
+                        🚀 Team Leader Login (टीम लीडर लॉगिन)
+                    </h2>
+
+                    <select id="leaderLoginSelect" class="select-3d" aria-label="Select Team Leader"></select>
+
+                    <div class="inline-add-row">
+                        <input
+                            type="text"
+                            id="newLeaderInput"
+                            class="input-3d"
+                            placeholder="नया लीडर नाम जोड़ें..."
+                            data-hi-placeholder="नया लीडर नाम जोड़ें..."
+                            data-en-placeholder="Add New Leader Name..."
+                        >
+                        <button type="button" class="btn-3d btn-dark-sm" onclick="addNewLeader()" data-hi="+ जोड़ें" data-en="+ Add">
+                            + जोड़ें
+                        </button>
+                    </div>
+
+                    <button type="button" class="btn-3d btn-blue" onclick="handleLeaderLogin()" data-hi="🚀 Team Leader Page खोलें" data-en="🚀 Open Team Leader Page">
+                        🚀 Team Leader Page खोलें
+                    </button>
+                </div>
+
+            </div>
+        </section>
+
+        <!-- ==================================================================
+             SCREEN 2: MASTER PAGE (ADMIN VIEW — CLEAN TABLE ONLY)
+             ================================================================== -->
+        <section id="page-master" class="page-section stack-lg">
+            <div class="master-banner">
+                <div>
+                    <div class="admin-tag">MASTER CONTROL CENTER • ADMIN VIEW</div>
+                    <h2 class="master-title" data-hi="👑 Master Page — सभी लीडर्स का संपूर्ण डेटा" data-en="👑 Master Page — All Leaders Data">
+                        👑 Master Page — सभी लीडर्स का संपूर्ण डेटा
+                    </h2>
+                </div>
+                <div class="master-actions">
+                    <button type="button" class="btn-3d btn-gold" onclick="navigateTo('training')" data-hi="📚 Training / ट्रेनिंग" data-en="📚 Open Training">
+                        📚 Training / ट्रेनिंग
+                    </button>
+                    <button type="button" class="btn-3d btn-green" onclick="exportMasterCSV()" data-hi="📥 Export CSV" data-en="📥 Export CSV">
+                        📥 Export CSV
+                    </button>
+                </div>
+            </div>
+
+            <div class="table-card">
+                <div class="table-scroll">
+                    <table class="master-table">
+                        <thead>
+                            <tr>
+                                <th data-hi="लीडर का नाम (Leader Name)" data-en="Leader Name">लीडर का नाम (Leader Name)</th>
+                                <th>Info</th>
+                                <th>Detail</th>
+                                <th>Plan Line</th>
+                                <th>Complete Plan</th>
+                                <th>Signup</th>
+                                <th>Training List</th>
+                            </tr>
+                        </thead>
+                        <tbody id="masterTableBody"></tbody>
+                        <tfoot id="masterTableFoot"></tfoot>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================================================================
+             SCREEN 3: TEAM LEADER PAGE (6-STAGE FUNNEL & AUTO-PROGRESSION)
+             ================================================================== -->
+        <section id="page-leader" class="page-section stack-lg">
+
+            <div class="leader-header-card">
+                <div>
+                    <div class="admin-tag" style="color: #bfdbfe;">6-STAGE AUTO-PROGRESSION FUNNEL</div>
+                    <h2 id="activeLeaderHeading">🚀 Atar Singh</h2>
+                </div>
+                <select id="leaderTopSwitch" class="leader-switch-select" onchange="switchActiveLeader(this.value)" aria-label="Switch Leader"></select>
+            </div>
+
+            <!-- Add New Prospect Card -->
+            <div class="tactile-card">
+                <h3 class="card-heading-lg" data-hi="➕ नया प्रॉस्पेक्ट जोड़ें (Add New Prospect)" data-en="➕ Add New Prospect">
+                    ➕ नया प्रॉस्पेक्ट जोड़ें (Add New Prospect)
+                </h3>
+                <div class="prospect-form-grid">
+                    <input
+                        type="text"
+                        id="prospectNameInput"
+                        class="input-3d"
+                        placeholder="प्रॉस्पेक्ट का नाम (Prospect Name)"
+                        data-hi-placeholder="प्रॉस्पेक्ट का नाम (Prospect Name)"
+                        data-en-placeholder="Prospect Name"
+                    >
+                    <input
+                        type="tel"
+                        id="prospectPhoneInput"
+                        class="input-3d"
+                        placeholder="मोबाइल नंबर (Mobile)"
+                        data-hi-placeholder="मोबाइल नंबर (Mobile)"
+                        data-en-placeholder="Mobile / Contact"
+                    >
+                    <select id="prospectZoneSelect" class="select-3d" aria-label="Connection Zone">
+                        <option value="Hot">Hot</option>
+                        <option value="Warm">Warm</option>
+                        <option value="Cold">Cold</option>
+                        <option value="OB">OB</option>
+                    </select>
+                    <select id="prospectStageSelect" class="select-3d" aria-label="Initial Stage">
+                        <option value="Name List">Name List</option>
+                        <option value="Info">Info</option>
+                        <option value="Detail">Detail</option>
+                        <option value="Plan Line">Plan Line</option>
+                        <option value="Complete Plan">Complete Plan</option>
+                        <option value="Signup">Signup</option>
+                        <option value="Training">Training</option>
+                    </select>
+                    <button type="button" class="btn-3d btn-blue" onclick="addProspect()" data-hi="+ जोड़ें" data-en="+ Add">
+                        + जोड़ें
+                    </button>
+                </div>
+            </div>
+
+            <!-- Stage Filter Pills -->
+            <div id="stageFilterBar" class="stage-filter-bar"></div>
+
+            <!-- Prospect Cards Container -->
+            <div id="prospectListContainer" class="prospect-list"></div>
+
+        </section>
+
+        <!-- ==================================================================
+             SCREEN 4: TRAINING PAGE (TRAINER LOG, 20 DAYS CHECKLIST & 18 SOP)
+             ================================================================== -->
+        <section id="page-training" class="page-section stack-lg">
+
+            <div class="training-hero">
+                <div>
+                    <div class="admin-tag" style="color: #ffe4e6;">PUKHRA TEAM • SYSTEM & INDUCTION</div>
+                    <h2 id="trainingHeaderTitle" data-hi="📚 Training / ट्रेनिंग सेंटर" data-en="📚 Training Center">
+                        📚 Training / ट्रेनिंग सेंटर
+                    </h2>
+                </div>
+                <select id="trainingTraineeSelect" class="leader-switch-select" onchange="switchTrainee(this.value)" aria-label="Select Trainee"></select>
+            </div>
+
+            <!-- 3 Training Sub-Tabs -->
+            <div class="training-subtabs">
+                <button type="button" id="subtab-log" class="subtab-btn active" onclick="switchTrainingSubtab('log')" data-hi="1. Trainer Log" data-en="1. Trainer Log">
+                    1. Trainer Log
+                </button>
+                <button type="button" id="subtab-c1" class="subtab-btn" onclick="switchTrainingSubtab('c1')" data-hi="2. 20 Days Checklist" data-en="2. 20 Days Checklist">
+                    2. 20 Days Checklist
+                </button>
+                <button type="button" id="subtab-c2" class="subtab-btn" onclick="switchTrainingSubtab('c2')" data-hi="3. SOP (18 Points)" data-en="3. SOP (18 Points)">
+                    3. SOP (18 Points)
+                </button>
+            </div>
+
+            <!-- Panel 1: Induction & Financial Trainer Log -->
+            <div id="training-panel-log" class="training-panel active">
+                <div class="tactile-card">
+                    <h3 class="card-heading-lg" data-hi="🎓 Induction & Financial Trainer Log (किसने ट्रेनिंग कराई)" data-en="🎓 Induction & Financial Trainer Log">
+                        🎓 Induction & Financial Trainer Log (किसने ट्रेनिंग कराई)
+                    </h3>
+                    <div id="trainerLogContainer" class="trainer-log-list"></div>
+                </div>
+            </div>
+
+            <!-- Panel 2: Checklist 1 — 20 Days Checklist (Books & Videos) -->
+            <div id="training-panel-c1" class="training-panel">
+                <div class="table-card">
+                    <div class="table-scroll">
+                        <table class="checklist-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 60px;">Done</th>
+                                    <th style="width: 95px;">DAYS</th>
+                                    <th>BOOK (किताब)</th>
+                                    <th>VIDEO (वीडियो / ऑडियो)</th>
+                                    <th style="width: 125px;">DATE</th>
+                                </tr>
+                            </thead>
+                            <tbody id="checklist20Body"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Panel 3: Checklist 2 — SOP: Right Way To Start !! (18 Points) -->
+            <div id="training-panel-c2" class="training-panel">
+                <div class="table-card">
+                    <div class="table-scroll">
+                        <table class="checklist-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 60px;">Done</th>
+                                    <th style="width: 65px;">SL NO</th>
+                                    <th>PARTICULARS (SOP — RIGHT WAY TO START !!)</th>
+                                    <th style="width: 190px;">TIMELINE</th>
+                                    <th style="width: 135px;">COMPLETION DATE</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sop18Body"></tbody>
+                        </table>
+                    </div>
+                    <div class="sop-footer-banner">
+                        TO BUILD YOUR ORGANIZATION YOU HAVE TO CONTINUOUSLY BUILD YOURSELF, EVERYTHING STARTS WITH YOU
+                    </div>
+                </div>
+            </div>
+
+        </section>
+
+    </main>
+
+    <!-- Custom Modal for [N] Normal Follow-up Note -->
+    <div id="noteModal" class="modal-backdrop" role="dialog" aria-modal="true">
+        <div class="modal-box">
+            <h3 id="noteModalTitle" class="modal-title">[N] Normal Follow-up Note</h3>
+            <input
+                type="text"
+                id="noteModalInput"
+                class="input-3d"
+                placeholder="फॉलो-अप नोट लिखें (उदा. कल शाम कॉल करना है)..."
+            >
+            <div class="modal-btn-row">
+                <button type="button" class="btn-3d btn-dark-sm" style="width: 100%;" onclick="closeNoteModal()" data-hi="रद्द करें" data-en="Cancel">
+                    रद्द करें
+                </button>
+                <button type="button" class="btn-3d btn-gold" onclick="saveFollowUpNote()" data-hi="नोट सेव करें" data-en="Save Note">
+                    नोट सेव करें
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Feedback -->
+    <div id="toastBanner" class="toast-banner"></div>
+
+    <script>
+        /* ======================================================================
+           1. PWA MANIFEST & OFFLINE SUPPORT (SELF-CONTAINED BLOB MANIFEST)
+           ====================================================================== */
+        (function registerInlineManifest() {
+            try {
+                const manifest = {
+                    name: "PUKHRA Team",
+                    short_name: "PUKHRA Team",
+                    start_url: ".",
+                    display: "standalone",
+                    background_color: "#0b1120",
+                    theme_color: "#0b1120",
+                    icons: [
+                        {
+                            src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230b1120'/%3E%3Ctext x='96' y='118' font-size='84' font-weight='900' text-anchor='middle' fill='%23fbbf24' font-family='sans-serif'%3EPT%3C/text%3E%3C/svg%3E",
+                            sizes: "192x192",
+                            type: "image/svg+xml"
+                        }
+                    ]
+                };
+                const blob = new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" });
+                const link = document.createElement("link");
+                link.rel = "manifest";
+                link.href = URL.createObjectURL(blob);
+                document.head.appendChild(link);
+            } catch (e) {
+                // Safe fallback if sandboxed iframe restricts blob manifest
+            }
+        })();
+
+        /* ======================================================================
+           2. CONSTANTS & INITIAL STATE
+           ====================================================================== */
+        const STORAGE_KEY = "PUKHRA_TEAM_PWA_STATE_V1";
+        const MASTER_PIN = "1234";
+
+        const DEFAULT_LEADERS = [
+            "Atar Singh",
+            "Jitendra Ji",
+            "Rambeer",
+            "Vijay",
+            "Jagdish",
+            "Shilpa",
+            "Vijeta",
+            "Mosam Meena",
+            "Anajana",
+            "Alpna"
+        ];
+
+        const FUNNEL_STAGES = [
+            "Name List",
+            "Info",
+            "Detail",
+            "Plan Line",
+            "Complete Plan",
+            "Signup",
+            "Training"
+        ];
+
+        const TRAINER_MODULES = [
+            { id: "esbi", titleHi: "ESBI Training", titleEn: "ESBI Training", subHi: "किसने कराई — ट्रेनर का नाम दर्ज करें", subEn: "Conducted by — Enter Trainer Name" },
+            { id: "esbi_fin", titleHi: "ESBI + Financial", titleEn: "ESBI + Financial", subHi: "किसने कराई — ट्रेनर का नाम दर्ज करें", subEn: "Conducted by — Enter Trainer Name" },
+            { id: "fin_100", titleHi: "100 Financial", titleEn: "100 Financial", subHi: "किसने कराया — ट्रेनर का नाम दर्ज करें", subEn: "Conducted by — Enter Trainer Name" },
+            { id: "chk_1", titleHi: "Checklist - 1 (20 Days Books & Videos)", titleEn: "Checklist - 1 (20 Days Books & Videos)", subHi: "ट्रेनिंग किसने कराई — नाम लिखें", subEn: "Conducted by — Enter Trainer Name" },
+            { id: "chk_2", titleHi: "Checklist - 2 (Right Way To Start SOP)", titleEn: "Checklist - 2 (Right Way To Start SOP)", subHi: "किसने कराई — ट्रेनर का नाम दर्ज करें", subEn: "Conducted by — Enter Trainer Name" }
+        ];
+
+        const CHECKLIST_20_DAYS = [
+            { day: "DAY 1", book: "PARABLE OF PIPELINE (20 Pages)", video: "THE SECRET" },
+            { day: "DAY 2", book: "PARABLE OF PIPELINE (20 to 60 Pages)", video: "EMPTY YOUR CUP" },
+            { day: "DAY 3", book: "PARABLE OF PIPELINE (COMPLETE)", video: "WELCOME" },
+            { day: "DAY 4", book: "BUSINESS SCHOOL (20 Pages)", video: "8 BBB (4 BBB)" },
+            { day: "DAY 5", book: "BUSINESS SCHOOL (20 to 40 Pages)", video: "8 BBB (COMPLETE)" },
+            { day: "DAY 6", book: "BUSINESS SCHOOL (40 to 70 Pages)", video: "INFINITI FORTNIGHT MSG 1" },
+            { day: "DAY 7", book: "BUSINESS SCHOOL (COMPLETE)", video: "BASIC TRAINING COURSE 1" },
+            { day: "DAY 8", book: "COPYCAT MARKETING (20 Pages)", video: "BASIC TRAINING COURSE 2" },
+            { day: "DAY 9", book: "COPYCAT MARKETING (20 to 40 Pages)", video: "BASIC TRAINING COURSE 3 & 4" },
+            { day: "DAY 10", book: "COPYCAT MARKETING (COMPLETE)", video: "ACT 48" },
+            { day: "DAY 11", book: "WHO STOLE AMERICAN DREAMS (20 Pages)", video: "LEGALITY & ETHICS" },
+            { day: "DAY 12", book: "WHO STOLE AMERICAN DREAMS (20 to 40 Pages)", video: "TIME & MONEY 1" },
+            { day: "DAY 13", book: "WHO STOLE AMERICAN DREAMS (40 to 70 Pages)", video: "TIME & MONEY 2 & 3" },
+            { day: "DAY 14", book: "WHO STOLE AMERICAN DREAMS (COMPLETE)", video: "EDIFICATION" },
+            { day: "DAY 15", book: "QUESTIONS ARE THE ANSWERS (30 Pages)", video: "PROSPECTING" },
+            { day: "DAY 16", book: "QUESTIONS ARE THE ANSWERS (30 to 80 Pages)", video: "5+3 BY SACHIN GUPTA" },
+            { day: "DAY 17", book: "QUESTIONS ARE THE ANSWERS (COMPLETE)", video: "CLOSING AUDIO BY SACHIN GUPTA" },
+            { day: "DAY 18", book: "TALK THE TALK (30 Pages)", video: "RULE 3 & F2" },
+            { day: "DAY 19", book: "TALK THE TALK (30 to 80 Pages)", video: "SHUT UP, LISTEN & DO" },
+            { day: "DAY 20", book: "TALK THE TALK (COMPLETE)", video: "8 BBB (EVERY 15th DAY)" }
+        ];
+
+        const SOP_18_ITEMS = [
+            { sl: 1, text: "WELCOME MODULE - ONE ON ONE WELCOME - IMMEDIATE", timeline: "WITHIN 48 HRS OF SIGNUP" },
+            { sl: 2, text: "WELCOME MODULE - GROUP WELCOME", timeline: "1ST WEEK OF SIGNUP" },
+            { sl: 3, text: "BOOKS & VIDEOS - TO BE HANDED OVER WITH SEQUENCE", timeline: "AT THE TIME OF 1ST WELCOME" },
+            { sl: 4, text: "SYSTEM - PLUGGED INTO WEEKLY SYSTEM", timeline: "FIRST 4 SYSTEMS" },
+            { sl: 5, text: "VCELL - PLUGGED INTO WEEKDAY VCELL", timeline: "FIRST 4 VCELL" },
+            { sl: 6, text: "DREAM LIST - SMART DREAMS (SHORT/MID/LONG TERM - MIN 20)", timeline: "WITHIN 24 HRS OF WELCOME" },
+            { sl: 7, text: "NAME LIST - HOT-OB-WARM-COLD ZONES (MIN 500 NAMES)", timeline: "WITHIN 48 HRS OF WELCOME" },
+            { sl: 8, text: "ACT 48 - HOT POSITIONS (MIN 1 LEFT & 1 RIGHT)", timeline: "WITHIN 48 HRS OF WELCOME" },
+            { sl: 9, text: "INDUCTION TRAININGS (INDUSTRY, ESBI, FINANCIALS, CREDENTIALS)", timeline: "1ST WEEK OF SIGNUP" },
+            { sl: 10, text: "MOST IMP - MEET CTC/ISB UPLINES FOR MINDSET & BIG PICTURE", timeline: "15 DAYS OF SIGNUP" },
+            { sl: 11, text: "SIT IN 7 PLANS MINIMUM", timeline: "15 DAYS OF SIGNUP" },
+            { sl: 12, text: "PORTAL TRAINING (PORTAL AND PRODUCTS)", timeline: "15 DAYS OF SIGNUP" },
+            { sl: 13, text: "ROADMAP TO SUCCESS (INCOME, CAMP AND RULE 3)", timeline: "AFTER 1 MONTH" },
+            { sl: 14, text: "1ST PLAYER OF THE WEEK MESSAGE", timeline: "TO BE ACCOMPLISHED ASAP" },
+            { sl: 15, text: "F - 2 MESSAGE", timeline: "TO BE ACCOMPLISHED ASAP" },
+            { sl: 16, text: "1ST GOLD STAR MESSAGE", timeline: "TO BE ACCOMPLISHED ASAP" },
+            { sl: 17, text: "L1 MESSAGE - ACHIEVERS CALL QUALIFICATION", timeline: "TO BE ACCOMPLISHED ASAP" },
+            { sl: 18, text: "WATCH DVDS (8BBB / RULE 3 MUST)", timeline: "REPEAT EVERY 15TH DAY" }
+        ];
+
+        let appState = {
+            lang: "hi",
+            isMasterAuthenticated: false,
+            activeLeader: "Atar Singh",
+            activeTrainee: "Neha Gupta",
+            trainingSubtab: "log",
+            stageFilter: "ALL",
+            challengeStartDate: null,
+            countdownRemaining: 100,
+            leaders: [...DEFAULT_LEADERS],
+            prospects: [],
+            trainingRecords: {}
+        };
+
+        let activeNoteProspectId = null;
+
+        /* ======================================================================
+           3. STATE PERSISTENCE (LOCALSTORAGE)
+           ====================================================================== */
+        function getLocalDateKey() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, "0");
+            const d = String(now.getDate()).padStart(2, "0");
+            return `${y}-${m}-${d}`;
+        }
+
+        function createSeedProspects() {
+            return [
+                { id: "p_1", leader: "Atar Singh", name: "Ramesh Kumar", phone: "9876501101", zone: "Hot", stage: "Info", note: "Evening call scheduled", updatedAt: getLocalDateKey() },
+                { id: "p_2", leader: "Atar Singh", name: "Suresh Sharma", phone: "9876501102", zone: "Warm", stage: "Plan Line", note: "Confirmed for Sunday plan", updatedAt: getLocalDateKey() },
+                { id: "p_3", leader: "Jitendra Ji", name: "Deepak Verma", phone: "9876501103", zone: "Hot", stage: "Signup", note: "Documents ready", updatedAt: getLocalDateKey() },
+                { id: "p_4", leader: "Rambeer", name: "Manoj Yadav", phone: "9876501104", zone: "OB", stage: "Detail", note: "Shared intro video", updatedAt: getLocalDateKey() },
+                { id: "p_5", leader: "Vijay", name: "Kavita Singh", phone: "9876501105", zone: "Hot", stage: "Complete Plan", note: "Positive response", updatedAt: getLocalDateKey() },
+                { id: "p_6", leader: "Shilpa", name: "Neha Gupta", phone: "9876501106", zone: "Warm", stage: "Training", note: "Started 20-day checklist", updatedAt: getLocalDateKey() }
+            ];
+        }
+
+        function loadState() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    appState = {
+                        ...appState,
+                        ...parsed,
+                        leaders: Array.isArray(parsed.leaders) && parsed.leaders.length > 0 ? parsed.leaders : [...DEFAULT_LEADERS],
+                        prospects: Array.isArray(parsed.prospects) ? parsed.prospects : [],
+                        trainingRecords: parsed.trainingRecords && typeof parsed.trainingRecords === "object" ? parsed.trainingRecords : {}
+                    };
+                } else {
+                    appState.challengeStartDate = getLocalDateKey();
+                    appState.prospects = createSeedProspects();
+                    appState.trainingRecords = {
+                        "Neha Gupta": {
+                            log: {
+                                esbi: { trainer: "Atar Singh", done: true },
+                                esbi_fin: { trainer: "Jitendra Ji", done: true },
+                                fin_100: { trainer: "", done: false },
+                                chk_1: { trainer: "Shilpa", done: true },
+                                chk_2: { trainer: "", done: false }
+                            },
+                            c1: { 0: getLocalDateKey(), 1: getLocalDateKey() },
+                            c2: { 1: getLocalDateKey(), 2: getLocalDateKey() }
+                        }
+                    };
+                    saveState();
+                }
+            } catch (err) {
+                appState.challengeStartDate = getLocalDateKey();
+                appState.prospects = createSeedProspects();
+            }
+        }
+
+        function saveState() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+            } catch (err) {
+                // Storage quota fallback
+            }
+        }
+
+        /* ======================================================================
+           4. AUTOMATIC DAILY 100 → 0 REVERSE COUNTDOWN
+           ====================================================================== */
+        function syncDailyCountdown() {
+            const todayKey = getLocalDateKey();
+            if (!appState.challengeStartDate) {
+                appState.challengeStartDate = todayKey;
+                appState.countdownRemaining = 100;
+                saveState();
+                return;
+            }
+            const startMs = new Date(appState.challengeStartDate + "T00:00:00").getTime();
+            const todayMs = new Date(todayKey + "T00:00:00").getTime();
+            const elapsedDays = Math.max(0, Math.floor((todayMs - startMs) / (1000 * 60 * 60 * 24)));
+            appState.countdownRemaining = Math.max(0, 100 - elapsedDays);
+            saveState();
+        }
+
+        function renderCountdown() {
+            syncDailyCountdown();
+            const rem = Math.max(0, Math.min(100, appState.countdownRemaining));
+            const completed = 100 - rem;
+            const pct = Math.round((completed / 100) * 100);
+
+            document.getElementById("countdownNumber").textContent = rem;
+            document.getElementById("cdCompletedDays").textContent = `${completed} / 100`;
+            document.getElementById("cdCurrentDayLabel").textContent = `${rem}`;
+            document.getElementById("cdPercentLabel").textContent = `${pct}%`;
+            document.getElementById("cdProgressBar").style.width = `${pct}%`;
+        }
+
+        /* ======================================================================
+           5. BILINGUAL SUPPORT & TOAST NOTIFICATIONS
+           ====================================================================== */
+        function toggleLanguage() {
+            appState.lang = appState.lang === "hi" ? "en" : "hi";
+            saveState();
+            applyLanguage();
+            renderAll();
+        }
+
+        function applyLanguage() {
+            const isHi = appState.lang === "hi";
+            document.documentElement.lang = isHi ? "hi" : "en";
+
+            document.querySelectorAll("[data-hi][data-en]").forEach(el => {
+                el.textContent = isHi ? el.getAttribute("data-hi") : el.getAttribute("data-en");
+            });
+
+            document.querySelectorAll("[data-hi-placeholder][data-en-placeholder]").forEach(el => {
+                el.placeholder = isHi ? el.getAttribute("data-hi-placeholder") : el.getAttribute("data-en-placeholder");
+            });
+        }
+
+        let toastTimer = null;
+        function showToast(msgHi, msgEn) {
+            const toast = document.getElementById("toastBanner");
+            toast.textContent = appState.lang === "hi" ? msgHi : (msgEn || msgHi);
+            toast.classList.add("show");
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.remove("show");
+            }, 2600);
+        }
+
+        /* ======================================================================
+           6. NAVIGATION & ROLE-BASED AUTHENTICATION
+           ====================================================================== */
+        function navigateTo(pageKey) {
+            if (pageKey === "master" && !appState.isMasterAuthenticated) {
+                showToast("कृपया पहले Master PIN (1234) दर्ज करें", "Please enter Master PIN (1234) first");
+                pageKey = "home";
+            }
+
+            document.querySelectorAll(".page-section").forEach(sec => sec.classList.remove("active"));
+            document.querySelectorAll(".nav-tab").forEach(tab => tab.classList.remove("active"));
+
+            document.getElementById(`page-${pageKey}`).classList.add("active");
+            document.getElementById(`tab-${pageKey}`).classList.add("active");
+
+            if (pageKey === "master") renderMasterTable();
+            if (pageKey === "leader") renderLeaderWorkspace();
+            if (pageKey === "training") renderTrainingPage();
+        }
+
+        function handleMasterLogin() {
+            const pinVal = document.getElementById("masterPinInput").value.trim();
+            if (pinVal === MASTER_PIN) {
+                appState.isMasterAuthenticated = true;
+                document.getElementById("masterPinInput").value = "";
+                saveState();
+                showToast("Master Dashboard खुल गया है", "Master Dashboard Unlocked");
+                navigateTo("master");
+            } else {
+                showToast("गलत PIN! सही PIN 1234 दर्ज करें", "Incorrect PIN! Enter 1234");
+            }
+        }
+
+        function addNewLeader() {
+            const input = document.getElementById("newLeaderInput");
+            const rawName = input.value.trim();
+            if (!rawName) {
+                showToast("कृपया लीडर का नाम लिखें", "Please enter a leader name");
+                return;
+            }
+            const exists = appState.leaders.some(l => l.toLowerCase() === rawName.toLowerCase());
+            if (exists) {
+                showToast("यह लीडर पहले से सूची में है", "Leader already exists in list");
+                return;
+            }
+            appState.leaders.push(rawName);
+            appState.activeLeader = rawName;
+            input.value = "";
+            saveState();
+            populateLeaderDropdowns();
+            showToast(`नया लीडर जोड़ा गया: ${rawName}`, `Added leader: ${rawName}`);
+        }
+
+        function handleLeaderLogin() {
+            const selected = document.getElementById("leaderLoginSelect").value;
+            if (selected) {
+                appState.activeLeader = selected;
+                appState.stageFilter = "ALL";
+                saveState();
+                navigateTo("leader");
+            }
+        }
+
+        function switchActiveLeader(leaderName) {
+            appState.activeLeader = leaderName;
+            appState.stageFilter = "ALL";
+            saveState();
+            renderLeaderWorkspace();
+        }
+
+        function openLeaderFromMaster(leaderName) {
+            appState.activeLeader = leaderName;
+            appState.stageFilter = "ALL";
+            saveState();
+            navigateTo("leader");
+        }
+
+        function populateLeaderDropdowns() {
+            const loginSel = document.getElementById("leaderLoginSelect");
+            const topSel = document.getElementById("leaderTopSwitch");
+
+            const optionsHtml = appState.leaders.map(name =>
+                `<option value="${escapeHtml(name)}" ${name === appState.activeLeader ? "selected" : ""}>${escapeHtml(name)}</option>`
+            ).join("");
+
+            loginSel.innerHTML = optionsHtml;
+            topSel.innerHTML = optionsHtml;
+        }
+
+        /* ======================================================================
+           7. MASTER PAGE — CLEAN TABLE & CSV EXPORT
+           ====================================================================== */
+        function getLeaderStageCounts(leaderName) {
+            const list = appState.prospects.filter(p => p.leader === leaderName);
+            return {
+                Info: list.filter(p => p.stage === "Info").length,
+                Detail: list.filter(p => p.stage === "Detail").length,
+                PlanLine: list.filter(p => p.stage === "Plan Line").length,
+                CompletePlan: list.filter(p => p.stage === "Complete Plan").length,
+                Signup: list.filter(p => p.stage === "Signup").length,
+                TrainingList: list.filter(p => p.stage === "Training").length
+            };
+        }
+
+        function renderMasterTable() {
+            const tbody = document.getElementById("masterTableBody");
+            const tfoot = document.getElementById("masterTableFoot");
+
+            let totals = {
+                Info: 0,
+                Detail: 0,
+                PlanLine: 0,
+                CompletePlan: 0,
+                Signup: 0,
+                TrainingList: 0
+            };
+
+            tbody.innerHTML = appState.leaders.map(leader => {
+                const c = getLeaderStageCounts(leader);
+                totals.Info += c.Info;
+                totals.Detail += c.Detail;
+                totals.PlanLine += c.PlanLine;
+                totals.CompletePlan += c.CompletePlan;
+                totals.Signup += c.Signup;
+                totals.TrainingList += c.TrainingList;
+
+                return `
+                    <tr>
+                        <td>
+                            <button type="button" class="leader-link-btn" onclick="openLeaderFromMaster('${escapeJs(leader)}')">
+                                ${escapeHtml(leader)}
+                            </button>
+                        </td>
+                        <td><span class="count-pill pill-info">${c.Info}</span></td>
+                        <td><span class="count-pill pill-detail">${c.Detail}</span></td>
+                        <td><span class="count-pill pill-plan">${c.PlanLine}</span></td>
+                        <td><span class="count-pill pill-complete">${c.CompletePlan}</span></td>
+                        <td><span class="count-pill pill-signup">${c.Signup}</span></td>
+                        <td><span class="count-pill pill-training">${c.TrainingList}</span></td>
+                    </tr>
+                `;
+            }).join("");
+
+            const totalLabel = appState.lang === "hi" ? "महायोग (GRAND TOTAL)" : "GRAND TOTAL";
+            tfoot.innerHTML = `
+                <tr>
+                    <td>${totalLabel}</td>
+                    <td>${totals.Info}</td>
+                    <td>${totals.Detail}</td>
+                    <td>${totals.PlanLine}</td>
+                    <td>${totals.CompletePlan}</td>
+                    <td>${totals.Signup}</td>
+                    <td>${totals.TrainingList}</td>
+                </tr>
+            `;
+        }
+
+        function exportMasterCSV() {
+            const rows = [
+                ["Leader Name", "Info", "Detail", "Plan Line", "Complete Plan", "Signup", "Training List"]
+            ];
+
+            let totals = [0, 0, 0, 0, 0, 0];
+
+            appState.leaders.forEach(leader => {
+                const c = getLeaderStageCounts(leader);
+                const vals = [c.Info, c.Detail, c.PlanLine, c.CompletePlan, c.Signup, c.TrainingList];
+                vals.forEach((v, idx) => { totals[idx] += v; });
+                rows.push([`"${leader.replace(/"/g, '""')}"`, ...vals]);
+            });
+
+            rows.push(["GRAND TOTAL", ...totals]);
+
+            const csvContent = rows.map(r => r.join(",")).join("\n");
+            const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `PUKHRA_Team_Master_Data_${getLocalDateKey()}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+
+            showToast("CSV फ़ाइल डाउनलोड हो गई", "CSV file exported");
+        }
+
+        /* ======================================================================
+           8. TEAM LEADER PAGE — 6-STAGE AUTO-PROGRESSION FUNNEL
+           ====================================================================== */
+        function addProspect() {
+            const nameInput = document.getElementById("prospectNameInput");
+            const phoneInput = document.getElementById("prospectPhoneInput");
+            const zoneSelect = document.getElementById("prospectZoneSelect");
+            const stageSelect = document.getElementById("prospectStageSelect");
+
+            const name = nameInput.value.trim();
+            const phone = phoneInput.value.trim();
+            const zone = zoneSelect.value;
+            const stage = stageSelect.value;
+
+            if (!name) {
+                showToast("कृपया प्रॉस्पेक्ट का नाम लिखें", "Please enter prospect name");
+                return;
+            }
+
+            const newItem = {
+                id: "p_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+                leader: appState.activeLeader,
+                name,
+                phone: phone || "—",
+                zone,
+                stage,
+                note: "",
+                updatedAt: getLocalDateKey()
+            };
+
+            appState.prospects.unshift(newItem);
+            nameInput.value = "";
+            phoneInput.value = "";
+            saveState();
+            renderLeaderWorkspace();
+            showToast(`${name} (${stage}) जोड़ा गया`, `Added ${name} to ${stage}`);
+        }
+
+        function promoteProspectPositive(prospectId) {
+            const item = appState.prospects.find(p => p.id === prospectId);
+            if (!item) return;
+
+            const currentIdx = FUNNEL_STAGES.indexOf(item.stage);
+            if (currentIdx < FUNNEL_STAGES.length - 1) {
+                const nextStage = FUNNEL_STAGES[currentIdx + 1];
+                item.stage = nextStage;
+                item.updatedAt = getLocalDateKey();
+                if (nextStage === "Signup" || nextStage === "Training") {
+                    appState.activeTrainee = item.name;
+                    ensureTraineeRecord(item.name);
+                }
+                saveState();
+                renderLeaderWorkspace();
+                showToast(
+                    `[P] Positive! ${item.name} ➔ ${nextStage}`,
+                    `[P] Positive! ${item.name} promoted to ${nextStage}`
+                );
+            } else {
+                appState.activeTrainee = item.name;
+                ensureTraineeRecord(item.name);
+                saveState();
+                navigateTo("training");
+            }
+        }
+
+        function openNoteModal(prospectId) {
+            const item = appState.prospects.find(p => p.id === prospectId);
+            if (!item) return;
+            activeNoteProspectId = prospectId;
+            document.getElementById("noteModalTitle").textContent = `[N] Normal — ${item.name} (${item.stage})`;
+            document.getElementById("noteModalInput").value = item.note || "";
+            document.getElementById("noteModal").classList.add("open");
+            setTimeout(() => document.getElementById("noteModalInput").focus(), 50);
+        }
+
+        function closeNoteModal() {
+            activeNoteProspectId = null;
+            document.getElementById("noteModal").classList.remove("open");
+        }
+
+        function saveFollowUpNote() {
+            if (!activeNoteProspectId) return;
+            const item = appState.prospects.find(p => p.id === activeNoteProspectId);
+            if (item) {
+                item.note = document.getElementById("noteModalInput").value.trim();
+                item.updatedAt = getLocalDateKey();
+                saveState();
+                renderLeaderWorkspace();
+                showToast("[N] Normal फॉलो-अप नोट सेव हो गया", "[N] Normal follow-up note saved");
+            }
+            closeNoteModal();
+        }
+
+        function deleteProspect(prospectId) {
+            appState.prospects = appState.prospects.filter(p => p.id !== prospectId);
+            saveState();
+            renderLeaderWorkspace();
+            showToast("प्रॉस्पेक्ट हटा दिया गया", "Prospect removed");
+        }
+
+        function setStageFilter(stage) {
+            appState.stageFilter = stage;
+            renderLeaderWorkspace();
+        }
+
+        function renderLeaderWorkspace() {
+            populateLeaderDropdowns();
+            document.getElementById("activeLeaderHeading").textContent = `🚀 ${appState.activeLeader}`;
+
+            const leaderProspects = appState.prospects.filter(p => p.leader === appState.activeLeader);
+
+            // Render Stage Filter Pills
+            const filterBar = document.getElementById("stageFilterBar");
+            const allLabel = appState.lang === "hi" ? "सभी (All)" : "All";
+            let pillsHtml = `
+                <button type="button" class="stage-pill-btn ${appState.stageFilter === "ALL" ? "active" : ""}" onclick="setStageFilter('ALL')">
+                    ${allLabel} <span class="stage-pill-count">${leaderProspects.length}</span>
+                </button>
+            `;
+
+            FUNNEL_STAGES.forEach(st => {
+                const cnt = leaderProspects.filter(p => p.stage === st).length;
+                pillsHtml += `
+                    <button type="button" class="stage-pill-btn ${appState.stageFilter === st ? "active" : ""}" onclick="setStageFilter('${st}')">
+                        ${st} <span class="stage-pill-count">${cnt}</span>
+                    </button>
+                `;
+            });
+            filterBar.innerHTML = pillsHtml;
+
+            // Filter Prospects
+            const visible = appState.stageFilter === "ALL"
+                ? leaderProspects
+                : leaderProspects.filter(p => p.stage === appState.stageFilter);
+
+            const listContainer = document.getElementById("prospectListContainer");
+            if (visible.length === 0) {
+                const emptyMsg = appState.lang === "hi"
+                    ? "इस चरण में अभी कोई प्रॉस्पेक्ट नहीं है। ऊपर से नया नाम जोड़ें।"
+                    : "No prospects in this stage yet. Add a new prospect above.";
+                listContainer.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">${emptyMsg}</div>`;
+                return;
+            }
+
+            listContainer.innerHTML = visible.map(p => {
+                const stageIdx = FUNNEL_STAGES.indexOf(p.stage);
+                const nextStage = stageIdx < FUNNEL_STAGES.length - 1 ? FUNNEL_STAGES[stageIdx + 1] : "Training ✓";
+                const noteHtml = p.note
+                    ? `<div class="prospect-note-box">📝 ${escapeHtml(p.note)}</div>`
+                    : "";
+
+                return `
+                    <article class="prospect-card">
+                        <div class="prospect-top">
+                            <div>
+                                <div class="prospect-name">${escapeHtml(p.name)}</div>
+                                <div class="prospect-phone">📞 ${escapeHtml(p.phone)}</div>
+                            </div>
+                            <div class="badges-wrap">
+                                <span class="zone-badge zone-${escapeHtml(p.zone)}">${escapeHtml(p.zone)}</span>
+                                <span class="stage-badge">${escapeHtml(p.stage)}</span>
+                            </div>
+                        </div>
+
+                        ${noteHtml}
+
+                        <div class="prospect-actions">
+                            <button type="button" class="btn-normal" onclick="openNoteModal('${p.id}')">
+                                [N] Normal
+                            </button>
+                            <button type="button" class="btn-positive" onclick="promoteProspectPositive('${p.id}')">
+                                [P] Positive ➔ ${nextStage}
+                            </button>
+                            <button type="button" class="btn-delete" onclick="deleteProspect('${p.id}')" aria-label="Delete">
+                                ✕
+                            </button>
+                        </div>
+                    </article>
+                `;
+            }).join("");
+        }
+
+        /* ======================================================================
+           9. TRAINING PAGE LOGIC (TRAINER LOG, 20 DAYS CHECKLIST & 18 SOP)
+           ====================================================================== */
+        function getAllTrainees() {
+            const names = new Set();
+            appState.prospects
+                .filter(p => p.stage === "Signup" || p.stage === "Training")
+                .forEach(p => names.add(p.name));
+            appState.leaders.forEach(l => names.add(l));
+            Object.keys(appState.trainingRecords || {}).forEach(k => names.add(k));
+            return Array.from(names);
+        }
+
+        function ensureTraineeRecord(name) {
+            if (!appState.trainingRecords[name]) {
+                appState.trainingRecords[name] = { log: {}, c1: {}, c2: {} };
+            }
+            if (!appState.trainingRecords[name].log) appState.trainingRecords[name].log = {};
+            if (!appState.trainingRecords[name].c1) appState.trainingRecords[name].c1 = {};
+            if (!appState.trainingRecords[name].c2) appState.trainingRecords[name].c2 = {};
+            return appState.trainingRecords[name];
+        }
+
+        function switchTrainee(name) {
+            appState.activeTrainee = name;
+            ensureTraineeRecord(name);
+            saveState();
+            renderTrainingPage();
+        }
+
+        function switchTrainingSubtab(subKey) {
+            appState.trainingSubtab = subKey;
+            document.querySelectorAll(".subtab-btn").forEach(b => b.classList.remove("active"));
+            document.querySelectorAll(".training-panel").forEach(p => p.classList.remove("active"));
+
+            document.getElementById(`subtab-${subKey}`).classList.add("active");
+            document.getElementById(`training-panel-${subKey}`).classList.add("active");
+        }
+
+        function updateTrainerName(modId, val) {
+            const rec = ensureTraineeRecord(appState.activeTrainee);
+            if (!rec.log[modId]) rec.log[modId] = { trainer: "", done: false };
+            rec.log[modId].trainer = val.trim();
+            saveState();
+        }
+
+        function toggleTrainerModule(modId, checked) {
+            const rec = ensureTraineeRecord(appState.activeTrainee);
+            if (!rec.log[modId]) rec.log[modId] = { trainer: "", done: false };
+            rec.log[modId].done = checked;
+            saveState();
+            renderTrainingPage();
+            showToast(checked ? "ट्रेनिंग पूर्ण मार्क की गई" : "ट्रेनिंग अपडेट की गई", checked ? "Training marked completed" : "Training updated");
+        }
+
+        function toggleChecklist20(idx, checked) {
+            const rec = ensureTraineeRecord(appState.activeTrainee);
+            if (checked) {
+                rec.c1[idx] = getLocalDateKey();
+            } else {
+                delete rec.c1[idx];
+            }
+            saveState();
+            renderTrainingPage();
+        }
+
+        function toggleSop18(sl, checked) {
+            const rec = ensureTraineeRecord(appState.activeTrainee);
+            if (checked) {
+                rec.c2[sl] = getLocalDateKey();
+            } else {
+                delete rec.c2[sl];
+            }
+            saveState();
+            renderTrainingPage();
+        }
+
+        function renderTrainingPage() {
+            const trainees = getAllTrainees();
+            if (!trainees.includes(appState.activeTrainee) && trainees.length > 0) {
+                appState.activeTrainee = trainees[0];
+            }
+
+            const sel = document.getElementById("trainingTraineeSelect");
+            sel.innerHTML = trainees.map(t =>
+                `<option value="${escapeHtml(t)}" ${t === appState.activeTrainee ? "selected" : ""}>${escapeHtml(t)}</option>`
+            ).join("");
+
+            switchTrainingSubtab(appState.trainingSubtab || "log");
+
+            const rec = ensureTraineeRecord(appState.activeTrainee);
+            const isHi = appState.lang === "hi";
+
+            // 1. Render Induction & Financial Trainer Log
+            const logContainer = document.getElementById("trainerLogContainer");
+            logContainer.innerHTML = TRAINER_MODULES.map(m => {
+                const entry = rec.log[m.id] || { trainer: "", done: false };
+                const title = isHi ? m.titleHi : m.titleEn;
+                const sub = isHi ? m.subHi : m.subEn;
+                const doneText = isHi ? (entry.done ? "पूर्ण (Done)" : "पूर्ण करें") : (entry.done ? "Completed" : "Mark Done");
+
+                return `
+                    <div class="trainer-row-card">
+                        <div>
+                            <div class="trainer-module-title">${escapeHtml(title)}</div>
+                            <div class="trainer-module-sub">${escapeHtml(sub)}</div>
+                        </div>
+                        <input
+                            type="text"
+                            class="input-3d"
+                            value="${escapeHtml(entry.trainer || "")}"
+                            placeholder="${isHi ? "ट्रेनर का नाम लिखें..." : "Enter Trainer Name..."}"
+                            onchange="updateTrainerName('${m.id}', this.value)"
+                        >
+                        <label class="check-toggle-label ${entry.done ? "done" : ""}">
+                            <input
+                                type="checkbox"
+                                class="big-checkbox"
+                                ${entry.done ? "checked" : ""}
+                                onchange="toggleTrainerModule('${m.id}', this.checked)"
+                            >
+                            <span>${doneText}</span>
+                        </label>
+                    </div>
+                `;
+            }).join("");
+
+            // 2. Render Checklist 1 — 20 Days Checklist
+            const c1Body = document.getElementById("checklist20Body");
+            c1Body.innerHTML = CHECKLIST_20_DAYS.map((row, idx) => {
+                const doneDate = rec.c1[idx] || "";
+                return `
+                    <tr class="${doneDate ? "row-completed" : ""}">
+                        <td>
+                            <input
+                                type="checkbox"
+                                class="big-checkbox"
+                                ${doneDate ? "checked" : ""}
+                                onchange="toggleChecklist20(${idx}, this.checked)"
+                            >
+                        </td>
+                        <td><strong>${escapeHtml(row.day)}</strong></td>
+                        <td>${escapeHtml(row.book)}</td>
+                        <td>${escapeHtml(row.video)}</td>
+                        <td>${doneDate ? `<span class="date-chip">${escapeHtml(doneDate)}</span>` : "—"}</td>
+                    </tr>
+                `;
+            }).join("");
+
+            // 3. Render Checklist 2 — 18-Point SOP Right Way To Start
+            const c2Body = document.getElementById("sop18Body");
+            c2Body.innerHTML = SOP_18_ITEMS.map(item => {
+                const doneDate = rec.c2[item.sl] || "";
+                return `
+                    <tr class="${doneDate ? "row-completed" : ""}">
+                        <td>
+                            <input
+                                type="checkbox"
+                                class="big-checkbox"
+                                ${doneDate ? "checked" : ""}
+                                onchange="toggleSop18(${item.sl}, this.checked)"
+                            >
+                        </td>
+                        <td><strong>${item.sl}</strong></td>
+                        <td>${escapeHtml(item.text)}</td>
+                        <td><span class="zone-badge zone-Warm">${escapeHtml(item.timeline)}</span></td>
+                        <td>${doneDate ? `<span class="date-chip">${escapeHtml(doneDate)}</span>` : "—"}</td>
+                    </tr>
+                `;
+            }).join("");
+        }
+
+        /* ======================================================================
+           10. SECURITY ESCAPING & BOOTSTRAP
+           ====================================================================== */
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function escapeJs(str) {
+            return String(str).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        }
+
+        function renderAll() {
+            renderCountdown();
+            populateLeaderDropdowns();
+            renderMasterTable();
+            renderLeaderWorkspace();
+            renderTrainingPage();
+        }
+
+        function escapeJs(str) {
+            return String(str).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        }
+
+        function renderAll() {
+            renderCountdown();
+            populateLeaderDropdowns();
+            renderMasterTable();
+            renderLeaderWorkspace();
+        }
+
+        window.addEventListener("DOMContentLoaded", () => {
+            loadState();
+            applyLanguage();
+            renderAll();
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,425 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Team workspace state including leaders, team member mappings, PIN overrides, authorized team emails, and Google Sheet link metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeStartDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "leaders": {
+          "type": "array",
+          "description": "Bounded list of leader names (max 100)."
+        },
+        "leaderPins": {
+          "type": "object",
+          "description": "Map of leader name to custom PIN."
+        },
+        "leaderMembers": {
+          "type": "object",
+          "description": "Map of leader name to array of team member names."
+        },
+        "completedTrainees": {
+          "type": "array",
+          "description": "Bounded list of trainee names who completed training."
+        },
+        "teamEmails": {
+          "type": "array",
+          "description": "Bounded list of authorized lowercase verified emails for central multi-device sync (max 50)."
+        },
+        "spreadsheetId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "spreadsheetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "challengeStartDate",
+        "leaders",
+        "leaderPins",
+        "leaderMembers",
+        "completedTrainees",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuthorizedMember": {
+      "title": "AuthorizedMember",
+      "description": "Authorized team member Gmail grant enabling Google-authenticated multi-device access to the central team workspace.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "label",
+        "addedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProspectRecord": {
+      "title": "ProspectRecord",
+      "description": "Individual prospect or team pipeline entry scoped to a leader and optional team member.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leader": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "member": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "zone": {
+          "type": "string",
+          "enum": ["Done", "Pending"]
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "Name List",
+            "Info",
+            "Detail",
+            "Plan Line",
+            "Complete Plan",
+            "Follow Up",
+            "Signup",
+            "Training"
+          ]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "connectupAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "slotNumber": {
+          "type": "number"
+        },
+        "teamEmails": {
+          "type": "array",
+          "description": "Bounded list of authorized team emails allowed to sync this record (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "leader",
+        "name",
+        "phone",
+        "zone",
+        "stage",
+        "note",
+        "dateKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyLogRecord": {
+      "title": "DailyLogRecord",
+      "description": "Date-wise daily activity summary for a leader and team member.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leader": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "member": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "callsDone": {
+          "type": "number"
+        },
+        "infoGiven": {
+          "type": "number"
+        },
+        "detailGiven": {
+          "type": "number"
+        },
+        "plansShown": {
+          "type": "number"
+        },
+        "signups": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "teamEmails": {
+          "type": "array",
+          "description": "Bounded list of authorized team emails allowed to sync this log (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "leader",
+        "date",
+        "callsDone",
+        "infoGiven",
+        "plansShown",
+        "signups",
+        "note",
+        "createdAtLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrainingRecordDoc": {
+      "title": "TrainingRecordDoc",
+      "description": "Training modules, 20-day checklist, and 18-step SOP completion state for a trainee.",
+      "type": "object",
+      "properties": {
+        "traineeName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "log": {
+          "type": "object"
+        },
+        "c1": {
+          "type": "object"
+        },
+        "c2": {
+          "type": "object"
+        },
+        "teamEmails": {
+          "type": "array",
+          "description": "Bounded list of authorized team emails allowed to sync this training record (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "traineeName",
+        "ownerId",
+        "log",
+        "c1",
+        "c2",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberAttendanceRecord": {
+      "title": "MemberAttendanceRecord",
+      "description": "Date-wise attendance / Absent status for a Team Member under a Leader, marked in Leader Portal and shown in Master Data.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leader": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "memberName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Absent", "Present"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "markedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "teamEmails": {
+          "type": "array",
+          "description": "Bounded list of authorized team emails allowed to sync this member attendance record (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "leader",
+        "memberName",
+        "date",
+        "status",
+        "markedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Team workspace root document containing leaders, members, authorized team emails, and configuration."
+    },
+    "/workspaces/{workspaceId}/authorizedMembers/{memberKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedMember" },
+      "description": "Explicitly authorized Gmail addresses permitted to collaborate in the central team workspace."
+    },
+    "/workspaces/{workspaceId}/prospects/{prospectId}": {
+      "schema": { "$ref": "#/entities/ProspectRecord" },
+      "description": "Real-time synced prospect records belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/dailyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DailyLogRecord" },
+      "description": "Real-time synced date-wise daily activity logs belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/trainingRecords/{traineeId}": {
+      "schema": { "$ref": "#/entities/TrainingRecordDoc" },
+      "description": "Real-time synced trainee checklist and module progress records."
+    },
+    "/workspaces/{workspaceId}/memberAttendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/MemberAttendanceRecord" },
+      "description": "Real-time synced Team Member Absent/Present attendance records marked in the Leader Portal."
+    }
+  }
+}
