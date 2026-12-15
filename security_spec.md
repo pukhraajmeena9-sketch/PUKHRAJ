@@ -2,18 +2,17 @@
 
 ## 1. Data Invariants
 
-1. **Authenticated Session Gate (Verified Google + Explicit Anonymous Auth)**:
-   - Unauthenticated requests (`request.auth == null`) and unverified email accounts (`email_verified == false` when not anonymous) have zero read/write access across all collections.
-   - Because the user explicitly enabled Firebase Anonymous Authentication, `sign_in_provider == 'anonymous'` sessions are authenticated for central `'pukhraj-team'` collaboration with Tier 2 permissions.
-   - Personal workspaces (`workspaceId != 'pukhraj-team'`) remain strictly isolated to `ownerId == request.auth.uid`.
+1. **Authenticated Session Gate (Verified Google Email Only)**:
+   - Unauthenticated requests (`request.auth == null`), anonymous sessions (`isAnonymous == true`), and unverified email accounts (`email_verified == false`) have zero read/write access across all collections.
+   - Personal workspaces (`workspaceId == request.auth.uid`) remain strictly isolated to `ownerId == request.auth.uid`.
 2. **Tiered Identity & Admin Protection**:
-   - Tier 1 (Bootstrapped Admin `mosampukhraj@gmail.com` with `email_verified == true` or workspace owner): controls `leaderPins`, `teamEmails`, `authorizedMembers`, `challengeStartDate`, and Google Sheets config.
-   - Tier 2 (Anonymous Auth / Authorized Team Members on `'pukhraj-team'`): can collaborate on `leaders`, `leaderMembers`, `completedTrainees`, `prospects`, `dailyLogs`, and `trainingRecords`, but cannot modify `ownerId`, `leaderPins`, `teamEmails`, `spreadsheetId`, `spreadsheetTitle`, or `authorizedMembers`.
+   - Tier 1 (Bootstrapped Admin `mosampukhraj@gmail.com` with `email_verified == true` or workspace owner): controls `leaderPins`, `teamEmails`, `authorizedMembers`, and subcollection `delete` permissions.
+   - Tier 2 (Verified Authorized Team Members listed in `authorizedMembers`): can collaborate on `leaders`, `leaderMembers`, `completedTrainees`, `prospects`, `dailyLogs`, `trainingRecords`, and `memberAttendance`, but cannot modify `ownerId`, `leaderPins`, `teamEmails`, or `authorizedMembers`, and cannot `delete` subcollection records.
 3. **Subcollection Master Gate & Secure List Queries**:
-   - Single-document operations enforce parent workspace existence (`exists(...)`) and membership (`isWorkspaceMember(workspaceId)`).
-   - List queries never invoke `get()` or `exists()` and strictly evaluate `resource.data` (`existing()`).
+   - Single-document operations enforce workspace membership (`isWorkspaceMember(workspaceId)`).
+   - List queries strictly scope to admin, `ownerId`, `teamEmails` membership, or verified `authorizedMembers` membership.
 4. **Strict Schema & No Ghost Fields**:
-   - Every create and update must pass `isValidWorkspace`, `isValidAuthorizedMember`, `isValidProspectRecord`, `isValidDailyLogRecord`, or `isValidTrainingRecordDoc` with exact `hasAll` / `hasOnly` key allowlists and `.size()` bounds.
+   - Every create and update must pass `isValidWorkspace`, `isValidAuthorizedMember`, `isValidProspectRecord`, `isValidDailyLogRecord`, `isValidTrainingRecordDoc`, or `isValidMemberAttendanceRecord` with exact `hasAll` / `hasOnly` key allowlists and `.size()` bounds.
 5. **Immutable & Server-Enforced Timestamps**:
    - `ownerId`, `id`, `traineeName`, and `createdAt` are immutable once created.
    - `createdAt == request.time` on create; `updatedAt == request.time` on both create and update.
@@ -24,7 +23,7 @@
 2. **Unverified Email Spoof**: Write as `{ email: "mosampukhraj@gmail.com", email_verified: false }` -> `PERMISSION_DENIED`.
 3. **Cross-Tenant Read**: User B (`uid: "user_b"`) reads User A's `/workspaces/user_a/prospects/p_1` -> `PERMISSION_DENIED`.
 4. **Cross-Tenant List Scraping**: User B runs `list` on `/workspaces/user_a/prospects` without matching `ownerId` -> `PERMISSION_DENIED`.
-5. **Anonymous / Non-Admin Privilege Escalation in authorizedMembers**: Anonymous user tries to create `/workspaces/pukhraj-team/authorizedMembers/evil_gmail_com` -> `PERMISSION_DENIED`.
+5. **Anonymous / Non-Admin Privilege Escalation in authorizedMembers**: Non-admin user tries to create `/workspaces/pukhraj-team/authorizedMembers/evil_gmail_com` -> `PERMISSION_DENIED`.
 6. **Shadow / Ghost Field Injection**: User creates prospect with extra field `{ isVerifiedAdmin: true }` -> `PERMISSION_DENIED`.
 7. **ID Poisoning**: Write to `/workspaces/user_b/prospects/bad$id!!` or 200-char ID -> `PERMISSION_DENIED`.
 8. **Resource Exhaustion (1MB String)**: Create prospect with `note` of 5,000 characters (`> 1000`) -> `PERMISSION_DENIED`.

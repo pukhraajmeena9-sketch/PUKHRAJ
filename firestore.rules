@@ -22,28 +22,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // केवल वेरिफाइड ईमेल वाले यूज़र्स को ही असली यूज़र माना जाएगा
     function isVerifiedUser() {
       return isSignedIn() &&
         'email_verified' in request.auth.token &&
-        request.auth.token.email_verified == true;
-    }
-
-    function isAnonymousUser() {
-      return isSignedIn() &&
-        'firebase' in request.auth.token &&
-        request.auth.token.firebase is map &&
-        'sign_in_provider' in request.auth.token.firebase &&
-        request.auth.token.firebase.sign_in_provider == 'anonymous';
-    }
-
-    function isAuthenticatedUser() {
-      return isAnonymousUser() || isVerifiedUser();
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string;
     }
 
     function isBootstrappedAdmin() {
       return isVerifiedUser() &&
-        'email' in request.auth.token &&
-        request.auth.token.email == 'mosampukhraj@gmail.com';
+        request.auth.token.email.lower() == 'mosampukhraj@gmail.com';
     }
 
     function emailToKey(email) {
@@ -52,14 +42,8 @@ service cloud.firestore {
 
     function isAuthorizedTeamMember(workspaceId) {
       return isVerifiedUser() &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
         exists(/databases/$(database)/documents/workspaces/$(workspaceId)/authorizedMembers/$(emailToKey(request.auth.token.email))) &&
         get(/databases/$(database)/documents/workspaces/$(workspaceId)/authorizedMembers/$(emailToKey(request.auth.token.email))).data.email == request.auth.token.email.lower();
-    }
-
-    function isCentralCollaborator(workspaceId) {
-      return workspaceId == 'pukhraj-team' && isAuthenticatedUser();
     }
 
     function isWorkspaceOwner(workspaceId) {
@@ -70,18 +54,10 @@ service cloud.firestore {
     }
 
     function isWorkspaceMember(workspaceId) {
-      return isAuthenticatedUser() && (
+      return isVerifiedUser() && (
         isWorkspaceOwner(workspaceId) ||
-        isAuthorizedTeamMember(workspaceId) ||
-        (
-          isCentralCollaborator(workspaceId) &&
-          exists(/databases/$(database)/documents/workspaces/$(workspaceId))
-        )
+        isAuthorizedTeamMember(workspaceId)
       );
-    }
-
-    function isTeamCollaborator(workspaceId) {
-      return isAuthorizedTeamMember(workspaceId) || isCentralCollaborator(workspaceId);
     }
 
     function isValidTeamEmailsField(data) {
@@ -361,61 +337,43 @@ service cloud.firestore {
 
     function isEmailSharedSubcollectionDoc() {
       return isVerifiedUser() &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
         'teamEmails' in existing() &&
         existing().teamEmails is list &&
         request.auth.token.email.lower() in existing().teamEmails;
     }
 
-    function isLeaderListAllowed(workspaceId) {
-      return isAuthenticatedUser() && (
+    function isSubcollectionListAllowed(workspaceId) {
+      return isVerifiedUser() && (
         isBootstrappedAdmin() ||
         existing().ownerId == request.auth.uid ||
         isEmailSharedSubcollectionDoc() ||
-        (isCentralCollaborator(workspaceId) && existing().leader >= '')
-      );
-    }
-
-    function isTrainingListAllowed(workspaceId) {
-      return isAuthenticatedUser() && (
-        isBootstrappedAdmin() ||
-        existing().ownerId == request.auth.uid ||
-        isEmailSharedSubcollectionDoc() ||
-        (isCentralCollaborator(workspaceId) && existing().traineeName >= '')
+        isAuthorizedTeamMember(workspaceId)
       );
     }
 
     match /workspaces/{workspaceId} {
-      allow get: if isAuthenticatedUser() && isValidId(workspaceId) && (
+      allow get: if isVerifiedUser() && isValidId(workspaceId) && (
         isBootstrappedAdmin() ||
         existing().ownerId == request.auth.uid ||
-        isAuthorizedTeamMember(workspaceId) ||
-        isCentralCollaborator(workspaceId)
+        isAuthorizedTeamMember(workspaceId)
       );
-      allow list: if isAuthenticatedUser() && (
+      allow list: if isVerifiedUser() && (
         isBootstrappedAdmin() ||
         existing().ownerId == request.auth.uid ||
         (
-          isVerifiedUser() &&
-          'email' in request.auth.token &&
-          request.auth.token.email is string &&
           'teamEmails' in existing() &&
           existing().teamEmails is list &&
           request.auth.token.email.lower() in existing().teamEmails
         )
       );
-      allow create: if isAuthenticatedUser() &&
+      allow create: if isVerifiedUser() &&
         isValidId(workspaceId) &&
         isValidWorkspace(incoming()) &&
         incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (
-          (isVerifiedUser() && workspaceId == request.auth.uid) ||
-          (workspaceId == 'pukhraj-team' && isAuthenticatedUser())
-        );
-      allow update: if isAuthenticatedUser() &&
+        (workspaceId == request.auth.uid || (workspaceId == 'pukhraj-team' && isBootstrappedAdmin()));
+      allow update: if isVerifiedUser() &&
         isValidId(workspaceId) &&
         isValidWorkspace(incoming()) &&
         incoming().ownerId == existing().ownerId &&
@@ -423,7 +381,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (isBootstrappedAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid)) &&
+            isWorkspaceOwner(workspaceId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'challengeStartDate',
               'leaders',
@@ -437,11 +395,10 @@ service cloud.firestore {
             ])
           ) ||
           (
-            isTeamCollaborator(workspaceId) &&
+            isAuthorizedTeamMember(workspaceId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'challengeStartDate',
               'leaders',
-              'leaderPins',
               'leaderMembers',
               'completedTrainees',
               'spreadsheetId',
@@ -456,20 +413,12 @@ service cloud.firestore {
 
       match /authorizedMembers/{memberKey} {
         allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberKey) && (
-          isBootstrappedAdmin() ||
-          (
-            'email' in request.auth.token &&
-            request.auth.token.email is string &&
-            memberKey == emailToKey(request.auth.token.email)
-          )
+          isWorkspaceOwner(workspaceId) ||
+          memberKey == emailToKey(request.auth.token.email)
         );
         allow list: if isVerifiedUser() && (
-          isBootstrappedAdmin() ||
-          (
-            'email' in request.auth.token &&
-            request.auth.token.email is string &&
-            existing().email == request.auth.token.email.lower()
-          )
+          isWorkspaceOwner(workspaceId) ||
+          existing().email == request.auth.token.email.lower()
         );
         allow create: if isVerifiedUser() &&
           isValidId(workspaceId) &&
@@ -500,11 +449,9 @@ service cloud.firestore {
       }
 
       match /prospects/{prospectId} {
-        allow get: if isAuthenticatedUser() && isValidId(workspaceId) && isValidId(prospectId) &&
-          isWorkspaceMember(workspaceId);
-        allow list: if isLeaderListAllowed(workspaceId);
-        allow create: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow get: if isValidId(workspaceId) && isValidId(prospectId) && isWorkspaceMember(workspaceId);
+        allow list: if isSubcollectionListAllowed(workspaceId);
+        allow create: if isValidId(workspaceId) &&
           isValidId(prospectId) &&
           isValidProspectRecord(incoming()) &&
           incoming().id == prospectId &&
@@ -513,8 +460,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           isWorkspaceMember(workspaceId) &&
           isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow update: if isValidId(workspaceId) &&
           isValidId(prospectId) &&
           isValidProspectRecord(incoming()) &&
           isWorkspaceMember(workspaceId) &&
@@ -526,51 +472,28 @@ service cloud.firestore {
             (
               isWorkspaceOwner(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'leader',
-                'member',
-                'name',
-                'phone',
-                'zone',
-                'stage',
-                'note',
-                'dateKey',
-                'connectupAt',
-                'slotNumber',
-                'teamEmails',
-                'updatedAt'
+                'workspaceId', 'leader', 'member', 'name', 'phone',
+                'zone', 'stage', 'note', 'dateKey', 'connectupAt',
+                'slotNumber', 'teamEmails', 'updatedAt'
               ])
             ) ||
             (
-              isTeamCollaborator(workspaceId) &&
+              isAuthorizedTeamMember(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'leader',
-                'member',
-                'name',
-                'phone',
-                'zone',
-                'stage',
-                'note',
-                'dateKey',
-                'connectupAt',
-                'slotNumber',
-                'updatedAt'
+                'workspaceId', 'leader', 'member', 'name', 'phone',
+                'zone', 'stage', 'note', 'dateKey', 'connectupAt',
+                'slotNumber', 'updatedAt'
               ])
             )
           );
-        allow delete: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(prospectId) &&
-          isWorkspaceMember(workspaceId);
+        // डिलीट सिर्फ़ Admin/Owner ही कर सकेगा
+        allow delete: if isValidId(workspaceId) && isValidId(prospectId) && isWorkspaceOwner(workspaceId);
       }
 
       match /dailyLogs/{logId} {
-        allow get: if isAuthenticatedUser() && isValidId(workspaceId) && isValidId(logId) &&
-          isWorkspaceMember(workspaceId);
-        allow list: if isLeaderListAllowed(workspaceId);
-        allow create: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow get: if isValidId(workspaceId) && isValidId(logId) && isWorkspaceMember(workspaceId);
+        allow list: if isSubcollectionListAllowed(workspaceId);
+        allow create: if isValidId(workspaceId) &&
           isValidId(logId) &&
           isValidDailyLogRecord(incoming()) &&
           incoming().id == logId &&
@@ -579,8 +502,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           isWorkspaceMember(workspaceId) &&
           isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow update: if isValidId(workspaceId) &&
           isValidId(logId) &&
           isValidDailyLogRecord(incoming()) &&
           isWorkspaceMember(workspaceId) &&
@@ -592,51 +514,27 @@ service cloud.firestore {
             (
               isWorkspaceOwner(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'leader',
-                'member',
-                'date',
-                'callsDone',
-                'infoGiven',
-                'detailGiven',
-                'plansShown',
-                'signups',
-                'note',
-                'createdAtLabel',
-                'teamEmails',
-                'updatedAt'
+                'workspaceId', 'leader', 'member', 'date', 'callsDone',
+                'infoGiven', 'detailGiven', 'plansShown', 'signups',
+                'note', 'createdAtLabel', 'teamEmails', 'updatedAt'
               ])
             ) ||
             (
-              isTeamCollaborator(workspaceId) &&
+              isAuthorizedTeamMember(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'leader',
-                'member',
-                'date',
-                'callsDone',
-                'infoGiven',
-                'detailGiven',
-                'plansShown',
-                'signups',
-                'note',
-                'createdAtLabel',
-                'updatedAt'
+                'workspaceId', 'leader', 'member', 'date', 'callsDone',
+                'infoGiven', 'detailGiven', 'plansShown', 'signups',
+                'note', 'createdAtLabel', 'updatedAt'
               ])
             )
           );
-        allow delete: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(logId) &&
-          isWorkspaceMember(workspaceId);
+        allow delete: if isValidId(workspaceId) && isValidId(logId) && isWorkspaceOwner(workspaceId);
       }
 
       match /trainingRecords/{traineeId} {
-        allow get: if isAuthenticatedUser() && isValidId(workspaceId) && isValidId(traineeId) &&
-          isWorkspaceMember(workspaceId);
-        allow list: if isTrainingListAllowed(workspaceId);
-        allow create: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow get: if isValidId(workspaceId) && isValidId(traineeId) && isWorkspaceMember(workspaceId);
+        allow list: if isSubcollectionListAllowed(workspaceId);
+        allow create: if isValidId(workspaceId) &&
           isValidId(traineeId) &&
           isValidTrainingRecordDoc(incoming()) &&
           incoming().ownerId == request.auth.uid &&
@@ -644,8 +542,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           isWorkspaceMember(workspaceId) &&
           isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow update: if isValidId(workspaceId) &&
           isValidId(traineeId) &&
           isValidTrainingRecordDoc(incoming()) &&
           isWorkspaceMember(workspaceId) &&
@@ -657,37 +554,23 @@ service cloud.firestore {
             (
               isWorkspaceOwner(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'log',
-                'c1',
-                'c2',
-                'teamEmails',
-                'updatedAt'
+                'workspaceId', 'log', 'c1', 'c2', 'teamEmails', 'updatedAt'
               ])
             ) ||
             (
-              isTeamCollaborator(workspaceId) &&
+              isAuthorizedTeamMember(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'log',
-                'c1',
-                'c2',
-                'updatedAt'
+                'workspaceId', 'log', 'c1', 'c2', 'updatedAt'
               ])
             )
           );
-        allow delete: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(traineeId) &&
-          isWorkspaceMember(workspaceId);
+        allow delete: if isValidId(workspaceId) && isValidId(traineeId) && isWorkspaceOwner(workspaceId);
       }
 
       match /memberAttendance/{attendanceId} {
-        allow get: if isAuthenticatedUser() && isValidId(workspaceId) && isValidId(attendanceId) &&
-          isWorkspaceMember(workspaceId);
-        allow list: if isLeaderListAllowed(workspaceId);
-        allow create: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow get: if isValidId(workspaceId) && isValidId(attendanceId) && isWorkspaceMember(workspaceId);
+        allow list: if isSubcollectionListAllowed(workspaceId);
+        allow create: if isValidId(workspaceId) &&
           isValidId(attendanceId) &&
           isValidMemberAttendanceRecord(incoming()) &&
           incoming().id == attendanceId &&
@@ -696,8 +579,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           isWorkspaceMember(workspaceId) &&
           isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
+        allow update: if isValidId(workspaceId) &&
           isValidId(attendanceId) &&
           isValidMemberAttendanceRecord(incoming()) &&
           isWorkspaceMember(workspaceId) &&
@@ -709,35 +591,19 @@ service cloud.firestore {
             (
               isWorkspaceOwner(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'leader',
-                'memberName',
-                'date',
-                'status',
-                'note',
-                'markedAt',
-                'teamEmails',
-                'updatedAt'
+                'workspaceId', 'leader', 'memberName', 'date', 'status',
+                'note', 'markedAt', 'teamEmails', 'updatedAt'
               ])
             ) ||
             (
-              isTeamCollaborator(workspaceId) &&
+              isAuthorizedTeamMember(workspaceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId',
-                'leader',
-                'memberName',
-                'date',
-                'status',
-                'note',
-                'markedAt',
-                'updatedAt'
+                'workspaceId', 'leader', 'memberName', 'date', 'status',
+                'note', 'markedAt', 'updatedAt'
               ])
             )
           );
-        allow delete: if isAuthenticatedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(attendanceId) &&
-          isWorkspaceMember(workspaceId);
+        allow delete: if isValidId(workspaceId) && isValidId(attendanceId) && isWorkspaceOwner(workspaceId);
       }
     }
   }

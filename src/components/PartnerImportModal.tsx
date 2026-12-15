@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileSpreadsheet, Upload, X, RefreshCw, Check } from 'lucide-react';
+import { FileSpreadsheet, Upload, X, RefreshCw, Check, HardDrive } from 'lucide-react';
 import { FunnelStage, Lang, Prospect, Zone } from '../types/app';
 import {
   FUNNEL_STAGES,
@@ -13,6 +13,7 @@ import {
   readSheetTabRows,
 } from '../services/googleSheets';
 import { getAccessToken } from '../services/firebaseAuth';
+import { DriveFileItem, listDriveFiles } from '../services/googleDrive';
 import { parseCsvText } from '../utils/csvParser';
 
 interface PartnerImportModalProps {
@@ -39,6 +40,7 @@ interface ColumnMapping {
   name: ColumnIndex;
   phone: ColumnIndex;
   leader: ColumnIndex;
+  member: ColumnIndex;
   zone: ColumnIndex;
   stage: ColumnIndex;
   note: ColumnIndex;
@@ -62,7 +64,8 @@ function guessColumnMapping(headers: string[]): ColumnMapping {
   return {
     name: nameIdx,
     phone: findIdx([/phone/, /mobile/, /contact/, /whatsapp/, /number/, /मोबाइल/]),
-    leader: findIdx([/leader/, /upline/, /sponsor/, /team\s*leader/, /लीडर/]),
+    leader: findIdx([/^leader$/, /leader\s*name/, /upline/, /sponsor/, /team\s*leader/, /लीडर/]),
+    member: findIdx([/team\s*member/, /^member$/, /member\s*name/, /person\s*name/, /सदस्य/]),
     zone: findIdx([/complete\s*plan/, /plan\s*lineup/, /connectup/, /connect/, /zone/, /category/, /done|pending/]),
     stage: findIdx([/stage/, /status/, /funnel/, /level/]),
     note: findIdx([/info/, /note/, /remark/, /comment/, /follow/]),
@@ -97,6 +100,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
     name: 0,
     phone: -1,
     leader: -1,
+    member: -1,
     zone: -1,
     stage: -1,
     note: -1,
@@ -108,11 +112,14 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
   const [defaultZone, setDefaultZone] = useState<Zone>('Pending');
   const [alsoAddAsLeaders, setAlsoAddAsLeaders] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isDrivePickerOpen, setIsDrivePickerOpen] = useState(false);
+  const [driveSpreadsheets, setDriveSpreadsheets] = useState<DriveFileItem[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
+    setIsDrivePickerOpen(false);
     setDefaultLeader(activeLeader || leaders[0] || 'Atar Singh');
     if (connectedSpreadsheetId) {
       setSheetUrlInput(connectedSpreadsheetId);
@@ -169,6 +176,30 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Failed to read Google Sheet'
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleLoadDriveSpreadsheets = async () => {
+    const token = getAccessToken();
+    if (!token) {
+      onNeedGoogleAuth();
+      return;
+    }
+    setIsLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await listDriveFiles(token, {
+        filterType: 'spreadsheets',
+        pageSize: 25,
+      });
+      setDriveSpreadsheets(res.files);
+      setIsDrivePickerOpen(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to list Google Drive files'
       );
     } finally {
       setIsLoading(false);
@@ -239,6 +270,8 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
         mapping.leader >= 0 && (row[mapping.leader] || '').trim()
           ? (row[mapping.leader] || '').trim()
           : defaultLeader;
+      const memberVal =
+        mapping.member >= 0 ? (row[mapping.member] || '').trim() : '';
 
       if (leaderVal && !leaders.includes(leaderVal)) {
         newLeadersSet.add(leaderVal);
@@ -267,6 +300,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
       importedProspects.push({
         id: `imp_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
         leader: leaderVal,
+        member: memberVal || undefined,
         name: partnerName,
         phone: phoneVal || '—',
         zone: matchedZone,
@@ -297,17 +331,17 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="import-modal-title"
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-amber-300 bg-[#fffdf2] text-stone-900 shadow-2xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+        <div className="flex items-center justify-between border-b border-amber-200 px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <FileSpreadsheet className="h-5 w-5 text-emerald-400" />
-            <h3 id="import-modal-title" className="text-lg font-bold text-slate-50">
+            <FileSpreadsheet className="h-5 w-5 text-emerald-700" />
+            <h3 id="import-modal-title" className="text-lg font-bold text-stone-950">
               {isHi
                 ? 'पार्टनर नाम सूची अपलोड / इम्पोर्ट करें'
                 : 'Upload / Import Partner Name List'}
@@ -317,7 +351,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-lg p-1.5 text-stone-500 hover:bg-yellow-100 hover:text-stone-900"
           >
             <X className="h-5 w-5" />
           </button>
@@ -326,14 +360,14 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
         {/* Modal Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-6">
           {/* Source Selector */}
-          <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-slate-950 p-1">
+          <div className="grid grid-cols-2 gap-2 rounded-lg border border-amber-200 bg-yellow-100/80 p-1">
             <button
               type="button"
               onClick={() => setSourceMode('sheet')}
               className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
                 sourceMode === 'sheet'
                   ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
+                  : 'text-stone-700 hover:bg-amber-200/60'
               }`}
             >
               {isHi ? 'Google Sheet टैब से लें' : 'From Google Sheet Tab'}
@@ -344,7 +378,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
               className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
                 sourceMode === 'csv'
                   ? 'bg-emerald-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
+                  : 'text-stone-700 hover:bg-amber-200/60'
               }`}
             >
               {isHi ? 'CSV फ़ाइल अपलोड करें' : 'Upload CSV File'}
@@ -354,11 +388,11 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
           {sourceMode === 'sheet' ? (
             <div className="space-y-3">
               {!canUseGoogleSheets ? (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-950/30 p-4 text-sm text-amber-200">
+                <div className="rounded-lg border border-amber-300 bg-amber-100 p-4 text-sm text-amber-950 space-y-3">
                   <p>
                     {isHi
-                      ? 'Google Sheet पढ़ने के लिए पहले Home पेज से Google में साइन इन करें।'
-                      : 'Sign in with Google first to load tabs from your Google Sheet.'}
+                      ? 'Google Drive या Sheet से पढ़ने के लिए Google में साइन इन करें।'
+                      : 'Sign in with Google first to pick a Spreadsheet from Drive or load Sheet tabs.'}
                   </p>
                   <button
                     type="button"
@@ -366,9 +400,39 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                       onClose();
                       onNeedGoogleAuth();
                     }}
-                    className="mt-3 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                    className="gsi-material-button"
                   >
-                    {isHi ? 'Google से साइन इन करें' : 'Sign in with Google'}
+                    <div className="gsi-material-button-content-wrapper">
+                      <div className="gsi-material-button-icon">
+                        <svg
+                          version="1.1"
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 48 48"
+                          style={{ display: 'block' }}
+                        >
+                          <path
+                            fill="#EA4335"
+                            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                          />
+                          <path
+                            fill="#4285F4"
+                            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                          />
+                          <path fill="none" d="M0 0h48v48H0z" />
+                        </svg>
+                      </div>
+                      <span className="gsi-material-button-contents">
+                        Sign in with Google
+                      </span>
+                    </div>
                   </button>
                 </div>
               ) : (
@@ -383,8 +447,17 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                           ? 'Google Sheet URL या ID पेस्ट करें...'
                           : 'Paste Google Sheet URL or ID...'
                       }
-                      className="min-h-[42px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                      className="min-h-[42px] flex-1 rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none"
                     />
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={handleLoadDriveSpreadsheets}
+                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-100 px-3.5 py-2 text-xs font-bold text-amber-950 hover:bg-amber-200 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <HardDrive className="h-3.5 w-3.5" />
+                      <span>{isHi ? 'Drive से चुनें' : 'Pick from Drive'}</span>
+                    </button>
                     <button
                       type="button"
                       disabled={isLoading || !sheetUrlInput.trim()}
@@ -396,9 +469,58 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                     </button>
                   </div>
 
+                  {isDrivePickerOpen && (
+                    <div className="rounded-lg border border-amber-300 bg-yellow-50 p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-stone-800">
+                          {isHi
+                            ? 'Google Drive में मिली Spreadsheets:'
+                            : 'Google Sheets in your Drive:'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsDrivePickerOpen(false)}
+                          className="text-xs font-semibold text-stone-600 hover:text-stone-900"
+                        >
+                          {isHi ? 'बंद करें' : 'Close'}
+                        </button>
+                      </div>
+                      {driveSpreadsheets.length === 0 ? (
+                        <p className="text-xs text-stone-500">
+                          {isHi
+                            ? 'Drive में कोई Google Sheet नहीं मिली।'
+                            : 'No Google Sheets found in your Drive.'}
+                        </p>
+                      ) : (
+                        <div className="max-h-40 space-y-1 overflow-y-auto">
+                          {driveSpreadsheets.map((file) => (
+                            <button
+                              key={file.id}
+                              type="button"
+                              onClick={() => {
+                                setSheetUrlInput(file.id);
+                                setIsDrivePickerOpen(false);
+                                void loadTabsForSpreadsheet(file.id);
+                              }}
+                              className="flex w-full items-center justify-between rounded-md border border-amber-200 bg-white px-3 py-2 text-left text-xs font-semibold text-stone-800 hover:border-emerald-400 hover:bg-emerald-50"
+                            >
+                              <span className="flex items-center gap-2 truncate">
+                                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                                <span className="truncate">{file.name}</span>
+                              </span>
+                              <span className="ml-2 shrink-0 text-[11px] font-bold text-emerald-700">
+                                {isHi ? 'चुनें' : 'Select'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {availableTabs.length > 0 && (
                     <div>
-                      <label className="block text-xs font-semibold text-slate-400">
+                      <label className="block text-xs font-semibold text-stone-600">
                         {isHi
                           ? `शीट चुनें (${loadedSheetTitle})`
                           : `Select Sheet Tab (${loadedSheetTitle})`}
@@ -406,7 +528,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                       <select
                         value={selectedTab}
                         onChange={(e) => handleSelectTab(e.target.value)}
-                        className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-slate-100 focus:border-emerald-400 focus:outline-none"
+                        className="mt-1.5 min-h-[42px] w-full rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-sm text-stone-900 focus:border-emerald-600 focus:outline-none"
                       >
                         {availableTabs.map((tab) => (
                           <option key={tab} value={tab}>
@@ -420,14 +542,14 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
               )}
             </div>
           ) : (
-            <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950 p-6 text-center hover:border-emerald-500/60">
-              <Upload className="h-6 w-6 text-emerald-400" />
-              <span className="text-sm font-semibold text-slate-200">
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-amber-300 bg-yellow-50 p-6 text-center hover:border-emerald-500">
+              <Upload className="h-6 w-6 text-emerald-700" />
+              <span className="text-sm font-semibold text-stone-800">
                 {isHi
                   ? 'Google Sheet से डाउनलोड की गई .csv फ़ाइल चुनें'
                   : 'Choose a .csv file exported from Google Sheets'}
               </span>
-              <span className="text-xs text-slate-400">
+              <span className="text-xs text-stone-600">
                 Columns: SN, Name, Mobile, Connectup, Info (or Leader, Stage)
               </span>
               <input
@@ -440,16 +562,16 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-4 py-2.5 text-xs font-medium text-rose-200">
+            <div className="rounded-lg border border-rose-300 bg-rose-100 px-4 py-2.5 text-xs font-medium text-rose-800">
               {errorMsg}
             </div>
           )}
 
           {/* Column Mapping & Preview */}
           {headers.length > 0 && (
-            <div className="space-y-4 border-t border-slate-800 pt-4">
+            <div className="space-y-4 border-t border-amber-200 pt-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-sm font-bold text-slate-100">
+                <h4 className="text-sm font-bold text-stone-900">
                   {isHi
                     ? `कॉलम मैपिंग (${dataRows.length} पंक्तियाँ मिलीं)`
                     : `Column Mapping (${dataRows.length} rows found)`}
@@ -462,13 +584,14 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                     ['name', isHi ? 'पार्टनर नाम *' : 'Partner Name *'],
                     ['phone', isHi ? 'मोबाइल नंबर' : 'Mobile / Phone'],
                     ['leader', isHi ? 'लीडर कॉलम' : 'Leader Column'],
+                    ['member', isHi ? 'टीम सदस्य कॉलम' : 'Team Member'],
                     ['zone', 'Connectup (Done/Pending)'],
                     ['stage', 'Stage'],
                     ['note', isHi ? 'नोट' : 'Note'],
                   ] as const
                 ).map(([key, label]) => (
                   <div key={key}>
-                    <label className="block text-xs text-slate-400">{label}</label>
+                    <label className="block text-xs text-stone-600">{label}</label>
                     <select
                       value={mapping[key]}
                       onChange={(e) =>
@@ -477,7 +600,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                           [key]: Number(e.target.value),
                         }))
                       }
-                      className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                      className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-stone-900"
                     >
                       {key !== 'name' && (
                         <option value={-1}>
@@ -497,13 +620,13 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
               {/* Defaults */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="block text-xs text-slate-400">
+                  <label className="block text-xs text-stone-600">
                     {isHi ? 'डिफ़ॉल्ट लीडर' : 'Default Leader'}
                   </label>
                   <select
                     value={defaultLeader}
                     onChange={(e) => setDefaultLeader(e.target.value)}
-                    className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                    className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-stone-900"
                   >
                     {leaders.map((l) => (
                       <option key={l} value={l}>
@@ -514,13 +637,13 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400">
+                  <label className="block text-xs text-stone-600">
                     {isHi ? 'डिफ़ॉल्ट Connectup' : 'Default Connectup'}
                   </label>
                   <select
                     value={defaultZone}
                     onChange={(e) => setDefaultZone(e.target.value as Zone)}
-                    className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                    className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-stone-900"
                   >
                     {ZONES.map((z) => (
                       <option key={z} value={z}>
@@ -531,7 +654,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400">
+                  <label className="block text-xs text-stone-600">
                     {isHi ? 'डिफ़ॉल्ट Stage' : 'Default Stage'}
                   </label>
                   <select
@@ -539,7 +662,7 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                     onChange={(e) =>
                       setDefaultStage(e.target.value as FunnelStage)
                     }
-                    className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                    className="mt-1 min-h-[38px] w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-stone-900"
                   >
                     {FUNNEL_STAGES.map((st) => (
                       <option key={st} value={st}>
@@ -550,12 +673,12 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-300">
+              <label className="flex cursor-pointer items-center gap-2.5 text-xs text-stone-700">
                 <input
                   type="checkbox"
                   checked={alsoAddAsLeaders}
                   onChange={(e) => setAlsoAddAsLeaders(e.target.checked)}
-                  className="h-4 w-4 accent-emerald-500"
+                  className="h-4 w-4 accent-emerald-600"
                 />
                 <span>
                   {isHi
@@ -565,37 +688,45 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
               </label>
 
               {/* Preview Table (first 5 rows) */}
-              <div className="overflow-x-auto rounded-lg border border-slate-800">
+              <div className="overflow-x-auto rounded-lg border border-amber-200 bg-white">
                 <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-slate-800 bg-slate-950 text-slate-400">
+                    <tr className="border-b border-amber-200 bg-yellow-100 text-amber-900">
                       <th className="px-3 py-2 text-left">Partner Name</th>
                       <th className="px-3 py-2 text-left">Mobile</th>
                       <th className="px-3 py-2 text-left">Leader</th>
+                      <th className="px-3 py-2 text-left">Team Member</th>
                       <th className="px-3 py-2 text-left">Stage</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {dataRows.slice(0, 5).map((r, idx) => (
-                      <tr key={idx} className="text-slate-200">
-                        <td className="px-3 py-2 font-medium">
-                          {r[mapping.name] || '—'}
-                        </td>
-                        <td className="px-3 py-2 font-mono tabular-nums">
-                          {mapping.phone >= 0 ? r[mapping.phone] || '—' : '—'}
-                        </td>
-                        <td className="px-3 py-2">
-                          {mapping.leader >= 0 && r[mapping.leader]
-                            ? r[mapping.leader]
-                            : defaultLeader}
-                        </td>
-                        <td className="px-3 py-2">
-                          {mapping.stage >= 0 && r[mapping.stage]
-                            ? r[mapping.stage]
-                            : defaultStage}
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-amber-200/80 bg-white">
+                    {dataRows.slice(0, 5).map((r, idx) => {
+                      const rowLeader =
+                        mapping.leader >= 0 && r[mapping.leader]
+                          ? r[mapping.leader]
+                          : defaultLeader;
+                      const rowMember =
+                        mapping.member >= 0 && r[mapping.member]
+                          ? r[mapping.member]
+                          : rowLeader;
+                      return (
+                        <tr key={idx} className="text-stone-800">
+                          <td className="px-3 py-2 font-medium text-stone-900">
+                            {r[mapping.name] || '—'}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums">
+                            {mapping.phone >= 0 ? r[mapping.phone] || '—' : '—'}
+                          </td>
+                          <td className="px-3 py-2">{rowLeader}</td>
+                          <td className="px-3 py-2">{rowMember}</td>
+                          <td className="px-3 py-2">
+                            {mapping.stage >= 0 && r[mapping.stage]
+                              ? r[mapping.stage]
+                              : defaultStage}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -604,11 +735,11 @@ export const PartnerImportModal: React.FC<PartnerImportModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-3 border-t border-slate-800 px-6 py-4">
+        <div className="flex items-center justify-end gap-3 border-t border-amber-200 px-6 py-4">
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"
+            className="min-h-[40px] rounded-lg border border-amber-300 bg-yellow-100 px-4 py-2 text-sm font-semibold text-stone-800 hover:bg-amber-200"
           >
             {isHi ? 'रद्द करें' : 'Cancel'}
           </button>

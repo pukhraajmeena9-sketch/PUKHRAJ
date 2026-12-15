@@ -16,6 +16,14 @@ export type FunnelStage =
   | 'Signup'
   | 'Training';
 
+export type SyncStatus =
+  | 'idle'
+  | 'syncing'
+  | 'synced'
+  | 'offline'
+  | 'error'
+  | 'auth_required';
+
 export interface Prospect {
   id: string;
   leader: string;
@@ -28,6 +36,7 @@ export interface Prospect {
   updatedAt: string;
   connectupAt?: string;
   slotNumber?: number;
+  editedAt?: number;
 }
 
 export interface TeamMember {
@@ -48,6 +57,7 @@ export interface TraineeRecord {
   log: Record<string, TrainerLogEntry>;
   c1: Record<number, string>;
   c2: Record<number, string>;
+  editedAt?: number;
 }
 
 export interface DailyActivityLog {
@@ -62,6 +72,7 @@ export interface DailyActivityLog {
   signups: number;
   note: string;
   createdAt: string;
+  editedAt?: number;
 }
 
 export type MemberAttendanceStatus = 'Absent' | 'Present';
@@ -74,6 +85,7 @@ export interface MemberAttendanceRecord {
   status: MemberAttendanceStatus;
   note?: string;
   markedAt: string;
+  editedAt?: number;
 }
 
 export interface AttendanceBatchItem {

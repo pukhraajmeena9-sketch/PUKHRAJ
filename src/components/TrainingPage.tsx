@@ -57,15 +57,15 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col gap-4 rounded-xl border border-rose-500/30 bg-slate-900 p-6 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-4 rounded-xl border border-rose-300 bg-[#fffdf2] p-6 shadow-sm sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <p className="text-xs font-semibold tracking-wider text-rose-400">
+          <p className="text-xs font-semibold tracking-wider text-rose-700">
             PUKHRA TEAM · SYSTEM & INDUCTION
           </p>
-          <h2 className="mt-1 text-xl font-bold text-slate-50 md:text-2xl">
+          <h2 className="mt-1 text-xl font-bold text-stone-950 md:text-2xl">
             {isHi ? 'Training / ट्रेनिंग सेंटर' : 'Training Center'}
           </h2>
-          <p className="mt-1 text-[21px] font-bold text-[#c4f709] tabular-nums">
+          <p className="mt-1 text-[21px] font-bold text-emerald-700 tabular-nums">
             {activeTrainee} · 20-Day: {c1DoneCount}/20 · SOP: {c2DoneCount}/18
           </p>
         </div>
@@ -89,7 +89,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
             value={activeTrainee}
             onChange={(e) => onSwitchTrainee(e.target.value)}
             aria-label="Select Trainee"
-            className="min-h-[42px] rounded-lg border border-slate-700 bg-slate-950 px-4 py-2 text-sm font-semibold text-slate-100 focus:border-rose-400 focus:outline-none"
+            className="min-h-[42px] rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-stone-900 focus:border-rose-500 focus:outline-none"
           >
             {trainees.map((t) => (
               <option key={t} value={t}>
@@ -104,7 +104,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
               onClick={() => onDeleteTrainee(activeTrainee)}
               title={isHi ? 'ट्रेनिंग पूरी - नाम हटाएं' : 'Remove trainee from list'}
               aria-label={`Delete ${activeTrainee} from training`}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-300 transition-colors hover:bg-rose-500/20 whitespace-nowrap cursor-pointer"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-100 px-3.5 py-2 text-xs font-semibold text-rose-800 transition-colors hover:bg-rose-200 whitespace-nowrap cursor-pointer"
             >
               <Trash2 className="h-4 w-4" />
               <span className="hidden sm:inline">{isHi ? 'हटाएं' : 'Delete'}</span>
@@ -114,14 +114,14 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
       </div>
 
       {/* Sub-Tabs */}
-      <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-900 p-1.5">
+      <div className="grid grid-cols-3 gap-2 rounded-xl border border-amber-200 bg-[#fffdf2] p-1.5 shadow-sm">
         <button
           type="button"
           onClick={() => onSwitchSubtab('log')}
           className={`min-h-[42px] rounded-lg px-3 py-2 text-xs font-bold transition-colors sm:text-sm whitespace-nowrap ${
             subtab === 'log'
               ? 'bg-rose-600 text-white'
-              : 'text-slate-300 hover:bg-slate-800'
+              : 'text-stone-700 hover:bg-yellow-100'
           }`}
         >
           1. Trainer Log
@@ -132,7 +132,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
           className={`min-h-[42px] rounded-lg px-3 py-2 text-xs font-bold transition-colors sm:text-sm whitespace-nowrap ${
             subtab === 'c1'
               ? 'bg-rose-600 text-white'
-              : 'text-slate-300 hover:bg-slate-800'
+              : 'text-stone-700 hover:bg-yellow-100'
           }`}
         >
           2. 20 Days Checklist
@@ -143,7 +143,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
           className={`min-h-[42px] rounded-lg px-3 py-2 text-xs font-bold transition-colors sm:text-sm whitespace-nowrap ${
             subtab === 'c2'
               ? 'bg-rose-600 text-white'
-              : 'text-slate-300 hover:bg-slate-800'
+              : 'text-stone-700 hover:bg-yellow-100'
           }`}
         >
           3. SOP (18 Points)
@@ -152,8 +152,8 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
 
       {/* Panel 1: Trainer Log */}
       {subtab === 'log' && (
-        <div className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-          <h3 className="text-lg font-bold text-slate-50">
+        <div className="rounded-xl border border-amber-200 bg-[#fffdf2] p-6 shadow-sm">
+          <h3 className="text-lg font-bold text-stone-950">
             {isHi
               ? 'Induction & Financial Trainer Log (किसने ट्रेनिंग कराई)'
               : 'Induction & Financial Trainer Log'}
@@ -165,13 +165,13 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
               return (
                 <div
                   key={m.id}
-                  className="grid grid-cols-1 gap-3 rounded-lg border border-slate-800 bg-slate-950 p-4 md:grid-cols-12 md:items-center"
+                  className="grid grid-cols-1 gap-3 rounded-lg border border-amber-200 bg-yellow-50 p-4 md:grid-cols-12 md:items-center"
                 >
                   <div className="md:col-span-5">
-                    <div className="text-sm font-bold text-slate-100">
+                    <div className="text-sm font-bold text-stone-900">
                       {isHi ? m.titleHi : m.titleEn}
                     </div>
-                    <div className="mt-0.5 text-xs text-slate-400">
+                    <div className="mt-0.5 text-xs text-stone-600">
                       {isHi ? m.subHi : m.subEn}
                     </div>
                   </div>
@@ -186,7 +186,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                           ? 'ट्रेनर का नाम लिखें...'
                           : 'Enter Trainer Name...'
                       }
-                      className="min-h-[40px] w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-rose-400 focus:outline-none"
+                      className="min-h-[40px] w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-rose-500 focus:outline-none"
                     />
                   </div>
 
@@ -194,8 +194,8 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                     <label
                       className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-lg border px-4 py-2 text-xs font-bold transition-colors select-none ${
                         entry.done
-                          ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-300'
-                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                          ? 'border-emerald-400 bg-emerald-100 text-emerald-800'
+                          : 'border-amber-300 bg-white text-stone-700 hover:bg-yellow-100'
                       }`}
                     >
                       <input
@@ -204,7 +204,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                         onChange={(e) =>
                           onToggleTrainerModule(m.id, e.target.checked)
                         }
-                        className="h-4 w-4 accent-emerald-500"
+                        className="h-4 w-4 accent-emerald-600"
                       />
                       <span>
                         {isHi
@@ -226,11 +226,11 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
 
       {/* Panel 2: 20 Days Checklist */}
       {subtab === 'c1' && (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
-          <div className="overflow-x-auto">
+        <div className="overflow-hidden rounded-xl border border-amber-200 bg-[#fffdf2] shadow-sm">
+          <div className="overflow-x-auto bg-white">
             <table className="w-full min-w-[640px] border-collapse text-sm">
               <thead>
-                <tr className="border-b border-slate-800 bg-slate-950 text-xs font-semibold uppercase tracking-wider text-amber-400">
+                <tr className="border-b border-amber-200 bg-yellow-100 text-xs font-semibold uppercase tracking-wider text-amber-900">
                   <th className="w-16 px-4 py-3.5 text-center">Done</th>
                   <th className="w-24 px-4 py-3.5 text-left">DAYS</th>
                   <th className="px-4 py-3.5 text-left">BOOK (किताब)</th>
@@ -238,7 +238,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                   <th className="w-32 px-4 py-3.5 text-right">DATE</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80">
+              <tbody className="divide-y divide-amber-200/80 bg-white">
                 {CHECKLIST_20_DAYS.map((row, idx) => {
                   const doneDate = record.c1?.[idx] || '';
                   return (
@@ -246,8 +246,8 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                       key={row.day}
                       className={
                         doneDate
-                          ? 'bg-emerald-950/25 text-slate-100'
-                          : 'text-slate-300 hover:bg-slate-800/40'
+                          ? 'bg-emerald-50 text-stone-900'
+                          : 'text-stone-700 hover:bg-yellow-50'
                       }
                     >
                       <td className="px-4 py-3 text-center">
@@ -258,15 +258,15 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                             onToggleChecklist20(idx, e.target.checked)
                           }
                           aria-label={`Mark ${row.day} complete`}
-                          className="h-4 w-4 cursor-pointer accent-emerald-500"
+                          className="h-4 w-4 cursor-pointer accent-emerald-600"
                         />
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs font-bold text-slate-100">
+                      <td className="px-4 py-3 font-mono text-xs font-bold text-stone-900">
                         {row.day}
                       </td>
-                      <td className="px-4 py-3 font-medium">{row.book}</td>
-                      <td className="px-4 py-3 text-slate-300">{row.video}</td>
-                      <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-emerald-400">
+                      <td className="px-4 py-3 font-medium text-stone-900">{row.book}</td>
+                      <td className="px-4 py-3 text-stone-600">{row.video}</td>
+                      <td className="px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums text-emerald-700">
                         {doneDate || '—'}
                       </td>
                     </tr>
@@ -280,11 +280,11 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
 
       {/* Panel 3: SOP (18 Points) */}
       {subtab === 'c2' && (
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
-          <div className="overflow-x-auto">
+        <div className="overflow-hidden rounded-xl border border-amber-200 bg-[#fffdf2] shadow-sm">
+          <div className="overflow-x-auto bg-white">
             <table className="w-full min-w-[680px] border-collapse text-sm">
               <thead>
-                <tr className="border-b border-slate-800 bg-slate-950 text-xs font-semibold uppercase tracking-wider text-amber-400">
+                <tr className="border-b border-amber-200 bg-yellow-100 text-xs font-semibold uppercase tracking-wider text-amber-900">
                   <th className="w-16 px-4 py-3.5 text-center">Done</th>
                   <th className="w-16 px-4 py-3.5 text-center">SL NO</th>
                   <th className="px-4 py-3.5 text-left">
@@ -294,7 +294,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                   <th className="w-36 px-4 py-3.5 text-right">COMPLETION DATE</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80">
+              <tbody className="divide-y divide-amber-200/80 bg-white">
                 {SOP_18_ITEMS.map((item) => {
                   const doneDate = record.c2?.[item.sl] || '';
                   return (
@@ -302,8 +302,8 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                       key={item.sl}
                       className={
                         doneDate
-                          ? 'bg-emerald-950/25 text-slate-100'
-                          : 'text-slate-300 hover:bg-slate-800/40'
+                          ? 'bg-emerald-50 text-stone-900'
+                          : 'text-stone-700 hover:bg-yellow-50'
                       }
                     >
                       <td className="px-4 py-3 text-center">
@@ -314,17 +314,17 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                             onToggleSop18(item.sl, e.target.checked)
                           }
                           aria-label={`Mark SOP item ${item.sl} complete`}
-                          className="h-4 w-4 cursor-pointer accent-emerald-500"
+                          className="h-4 w-4 cursor-pointer accent-emerald-600"
                         />
                       </td>
-                      <td className="px-4 py-3 text-center font-mono text-xs font-bold tabular-nums text-slate-200">
+                      <td className="px-4 py-3 text-center font-mono text-xs font-bold tabular-nums text-stone-800">
                         {item.sl}
                       </td>
-                      <td className="px-4 py-3 font-medium">{item.text}</td>
-                      <td className="px-4 py-3 text-xs font-semibold text-amber-400">
+                      <td className="px-4 py-3 font-medium text-stone-900">{item.text}</td>
+                      <td className="px-4 py-3 text-xs font-semibold text-amber-800">
                         {item.timeline}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-emerald-400">
+                      <td className="px-4 py-3 text-right font-mono text-xs font-semibold tabular-nums text-emerald-700">
                         {doneDate || '—'}
                       </td>
                     </tr>
@@ -333,7 +333,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
               </tbody>
             </table>
           </div>
-          <div className="border-t border-slate-800 bg-slate-950 px-4 py-3.5 text-center text-xs font-bold tracking-wider text-amber-400">
+          <div className="border-t border-amber-200 bg-yellow-100 px-4 py-3.5 text-center text-xs font-bold tracking-wider text-amber-900">
             TO BUILD YOUR ORGANIZATION YOU HAVE TO CONTINUOUSLY BUILD YOURSELF,
             EVERYTHING STARTS WITH YOU
           </div>
@@ -342,7 +342,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
       {/* Add Training Member Modal */}
       {isAddModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/50 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-trainee-modal-title"
@@ -351,16 +351,16 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
           <form
             onSubmit={handleAddSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-rose-500/40 bg-slate-900 p-6 text-slate-100 shadow-2xl"
+            className="w-full max-w-md rounded-xl border border-rose-300 bg-[#fffdf2] p-6 text-stone-900 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-rose-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-rose-700">
                   Training Center
                 </p>
                 <h3
                   id="add-trainee-modal-title"
-                  className="mt-1 text-lg font-bold text-slate-50"
+                  className="mt-1 text-lg font-bold text-stone-950"
                 >
                   {isHi ? 'नया ट्रेनिंग मेंबर जोड़ें' : 'Add Training Member'}
                 </h3>
@@ -369,7 +369,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                 type="button"
                 onClick={() => setIsAddModalOpen(false)}
                 aria-label="Close modal"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="rounded-lg p-1 text-stone-500 hover:bg-yellow-100 hover:text-stone-900"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -378,7 +378,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
             <div className="mt-4">
               <label
                 htmlFor="new-trainee-name"
-                className="block text-xs font-semibold text-slate-300"
+                className="block text-xs font-semibold text-stone-700"
               >
                 {isHi ? 'ट्रेनिंग मेंबर का नाम *' : 'Training Member Name *'}
               </label>
@@ -390,7 +390,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
                 value={newTraineeName}
                 onChange={(e) => setNewTraineeName(e.target.value)}
                 placeholder={isHi ? 'उदा. राहुल वर्मा' : 'Enter member name...'}
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-rose-400 focus:outline-none"
+                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-rose-500 focus:outline-none"
               />
             </div>
 
@@ -398,7 +398,7 @@ export const TrainingPage: React.FC<TrainingPageProps> = ({
               <button
                 type="button"
                 onClick={() => setIsAddModalOpen(false)}
-                className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"
+                className="min-h-[40px] rounded-lg border border-amber-300 bg-yellow-100 px-4 py-2 text-sm font-semibold text-stone-800 hover:bg-amber-200"
               >
                 {isHi ? 'रद्द करें' : 'Cancel'}
               </button>

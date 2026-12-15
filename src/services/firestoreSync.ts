@@ -59,6 +59,21 @@ export function isFirestoreQuotaError(error: unknown): boolean {
   return /quota\s*(limit\s*)?exceeded|resource-exhausted/i.test(msg);
 }
 
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return /client is offline|unavailable|network-request-failed/i.test(msg);
+}
+
+export function isFirestorePermissionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return /permission[-_ ]?denied|missing or insufficient permissions/i.test(msg);
+}
+
+export function isAdminDeleteOnlyError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return msg.includes('ADMIN_DELETE_ONLY');
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -95,7 +110,7 @@ export const BOOTSTRAPPED_ADMIN_EMAIL = 'mosampukhraj@gmail.com';
 export interface WorkspaceContext {
   workspaceId: string;
   isAdmin: boolean;
-  isCentralTeam: boolean;
+  isAuthorizedMember: boolean;
 }
 
 const resolvedContextByUid = new Map<string, WorkspaceContext>();
@@ -111,6 +126,24 @@ const knownTrainingDocIdsByWorkspace = new Map<string, Set<string>>();
 const trainingSnapshotReadyByWorkspace = new Map<string, boolean>();
 const knownMemberAttDocIdsByWorkspace = new Map<string, Set<string>>();
 const memberAttSnapshotReadyByWorkspace = new Map<string, boolean>();
+let lastActiveUid: string | null = null;
+
+export function resetFirestoreSyncCaches(): void {
+  resolvedContextByUid.clear();
+  ensuredWorkspaceKeys.clear();
+  activeTeamEmailsByWorkspace.clear();
+  knownWorkspaceExistsById.clear();
+  workspaceSnapshotReadyById.clear();
+  knownProspectIdsByWorkspace.clear();
+  prospectSnapshotReadyByWorkspace.clear();
+  knownDailyLogIdsByWorkspace.clear();
+  dailyLogSnapshotReadyByWorkspace.clear();
+  knownTrainingDocIdsByWorkspace.clear();
+  trainingSnapshotReadyByWorkspace.clear();
+  knownMemberAttDocIdsByWorkspace.clear();
+  memberAttSnapshotReadyByWorkspace.clear();
+  lastActiveUid = null;
+}
 
 export function toValidDocId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -158,30 +191,90 @@ export function toTraineeDocId(traineeName: string): string {
 export function isBootstrappedAdminUser(user: User | null | undefined): boolean {
   return Boolean(
     user &&
+      !user.isAnonymous &&
       user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL &&
       user.emailVerified
   );
 }
 
+function assertVerifiedUser(user: User | null | undefined): asserts user is User {
+  if (!user || user.isAnonymous || !user.emailVerified || !user.email) {
+    throw new Error('Verified Google email sign-in is required for Firestore access.');
+  }
+}
+
 export async function resolveWorkspaceContext(
   user: User
 ): Promise<WorkspaceContext> {
-  const ctx: WorkspaceContext = {
-    workspaceId: CENTRAL_WORKSPACE_ID,
-    isAdmin: isBootstrappedAdminUser(user),
-    isCentralTeam: true,
+  assertVerifiedUser(user);
+  if (lastActiveUid && lastActiveUid !== user.uid) {
+    resetFirestoreSyncCaches();
+  }
+  lastActiveUid = user.uid;
+
+  const cached = resolvedContextByUid.get(user.uid);
+  if (cached) return cached;
+
+  if (isBootstrappedAdminUser(user)) {
+    const ctx: WorkspaceContext = {
+      workspaceId: CENTRAL_WORKSPACE_ID,
+      isAdmin: true,
+      isAuthorizedMember: true,
+    };
+    resolvedContextByUid.set(user.uid, ctx);
+    return ctx;
+  }
+
+  // Verify explicit authorization in workspaces/pukhraj-team/authorizedMembers
+  const cleanEmail = (user.email ?? '').trim().toLowerCase();
+  const memberKey = emailToDocKey(cleanEmail);
+  try {
+    const memberSnap = await getDoc(
+      doc(db, 'workspaces', CENTRAL_WORKSPACE_ID, 'authorizedMembers', memberKey)
+    );
+    if (
+      memberSnap.exists() &&
+      String(memberSnap.data()?.email || '').toLowerCase() === cleanEmail
+    ) {
+      const ctx: WorkspaceContext = {
+        workspaceId: CENTRAL_WORKSPACE_ID,
+        isAdmin: false,
+        isAuthorizedMember: true,
+      };
+      resolvedContextByUid.set(user.uid, ctx);
+      return ctx;
+    }
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      throw err;
+    }
+    // Permission denied or unauthorized: fall back cleanly to isolated personal workspace
+  }
+
+  const personalCtx: WorkspaceContext = {
+    workspaceId: toValidDocId(user.uid),
+    isAdmin: false,
+    isAuthorizedMember: false,
   };
-  resolvedContextByUid.set(user.uid, ctx);
-  return ctx;
+  resolvedContextByUid.set(user.uid, personalCtx);
+  return personalCtx;
 }
 
 export function getCachedWorkspaceContext(user: User): WorkspaceContext {
+  assertVerifiedUser(user);
   const existing = resolvedContextByUid.get(user.uid);
   if (existing) return existing;
+  if (isBootstrappedAdminUser(user)) {
+    return {
+      workspaceId: CENTRAL_WORKSPACE_ID,
+      isAdmin: true,
+      isAuthorizedMember: true,
+    };
+  }
   return {
-    workspaceId: CENTRAL_WORKSPACE_ID,
-    isAdmin: isBootstrappedAdminUser(user),
-    isCentralTeam: true,
+    workspaceId: toValidDocId(user.uid),
+    isAdmin: false,
+    isAuthorizedMember: false,
   };
 }
 
@@ -499,15 +592,27 @@ export function subscribeToWorkspaceRealtime(
   onSyncError?: (err: Error) => void,
   explicitCtx?: WorkspaceContext
 ): Unsubscribe {
+  assertVerifiedUser(user);
   const ctx = explicitCtx || getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
-  const normalizedEmail = user.email?.trim().toLowerCase() || '';
+  const { workspaceId, isAdmin, isAuthorizedMember } = ctx;
 
   const wsPath = `workspaces/${workspaceId}`;
   const prospectsPath = `${wsPath}/prospects`;
   const logsPath = `${wsPath}/dailyLogs`;
   const trainingPath = `${wsPath}/trainingRecords`;
   const memberAttPath = `${wsPath}/memberAttendance`;
+
+  const extractEditedMs = (rawUpdatedAt: unknown): number | undefined => {
+    if (
+      rawUpdatedAt &&
+      typeof rawUpdatedAt === 'object' &&
+      'toMillis' in rawUpdatedAt &&
+      typeof (rawUpdatedAt as { toMillis?: unknown }).toMillis === 'function'
+    ) {
+      return (rawUpdatedAt as { toMillis: () => number }).toMillis();
+    }
+    return undefined;
+  };
 
   const unsubWs = onSnapshot(
     doc(db, 'workspaces', workspaceId),
@@ -567,16 +672,13 @@ export function subscribeToWorkspaceRealtime(
       | 'memberAttendance'
   ) => {
     const colRef = collection(db, 'workspaces', workspaceId, subcollection);
-    if (isAdmin) {
+    if (isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID) {
       return colRef;
     }
-    if (isCentralTeam) {
+    if (isAuthorizedMember) {
       const guardField =
         subcollection === 'trainingRecords' ? 'traineeName' : 'leader';
       return query(colRef, where(guardField, '>=', ''));
-    }
-    if (normalizedEmail) {
-      return query(colRef, where('teamEmails', 'array-contains', normalizedEmail));
     }
     return query(colRef, where('ownerId', '==', user.uid));
   };
@@ -601,6 +703,7 @@ export function subscribeToWorkspaceRealtime(
           connectupAt: data.connectupAt ? String(data.connectupAt) : undefined,
           slotNumber:
             typeof data.slotNumber === 'number' ? data.slotNumber : undefined,
+          editedAt: extractEditedMs(data.updatedAt),
         };
       });
       knownProspectIdsByWorkspace.set(workspaceId, idSet);
@@ -636,6 +739,7 @@ export function subscribeToWorkspaceRealtime(
           signups: Number(data.signups || 0),
           note: String(data.note || ''),
           createdAt: String(data.createdAtLabel || ''),
+          editedAt: extractEditedMs(data.updatedAt),
         };
       });
       knownDailyLogIdsByWorkspace.set(workspaceId, idSet);
@@ -678,6 +782,7 @@ export function subscribeToWorkspaceRealtime(
           log: (data.log as TraineeRecord['log']) || {},
           c1: c1Num,
           c2: c2Num,
+          editedAt: extractEditedMs(data.updatedAt),
         };
       });
       knownTrainingDocIdsByWorkspace.set(workspaceId, idSet);
@@ -708,6 +813,7 @@ export function subscribeToWorkspaceRealtime(
           status: sanitizeMemberAttendanceStatus(String(data.status || 'Absent')),
           note: data.note ? String(data.note) : '',
           markedAt: String(data.markedAt || ''),
+          editedAt: extractEditedMs(data.updatedAt),
         };
       });
       knownMemberAttDocIdsByWorkspace.set(workspaceId, idSet);
@@ -736,8 +842,9 @@ export async function syncWorkspaceConfig(
   user: User,
   state: AppState
 ): Promise<void> {
+  assertVerifiedUser(user);
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
   const path = `workspaces/${workspaceId}`;
   const ref = doc(db, 'workspaces', workspaceId);
   const fields = sanitizeWorkspaceFields(state, user.uid, workspaceId);
@@ -758,12 +865,11 @@ export async function syncWorkspaceConfig(
         updatedAt: serverTimestamp(),
       });
       knownWorkspaceExistsById.add(workspaceId);
-    } else if (isCentralTeam && !isAdmin) {
-      // Tier 2 collaborator updates shared central workspace fields (including Master Portal leaderPins)
+    } else if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
+      // Authorized Tier 2 collaborator updates only Tier-2-allowed central workspace fields (never leaderPins/teamEmails)
       await updateDoc(ref, {
         challengeStartDate: fields.challengeStartDate,
         leaders: fields.leaders,
-        leaderPins: fields.leaderPins,
         leaderMembers: fields.leaderMembers,
         completedTrainees: fields.completedTrainees,
         spreadsheetId: fields.spreadsheetId,
@@ -786,8 +892,10 @@ export async function upsertProspectDoc(
   user: User,
   prospect: Prospect
 ): Promise<void> {
+  assertVerifiedUser(user);
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
+  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
   const { id, payload } = buildProspectPayload(prospect, user.uid, workspaceId);
   const path = `workspaces/${workspaceId}/prospects/${id}`;
   const ref = doc(db, 'workspaces', workspaceId, 'prospects', id);
@@ -813,13 +921,12 @@ export async function upsertProspectDoc(
       knownIds?.add(id);
     } else {
       const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody =
-        isCentralTeam && !isAdmin
-          ? tier2Updatable
-          : {
-              ...tier2Updatable,
-              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-            };
+      const updateBody = isOwnerOfTarget
+        ? {
+            ...tier2Updatable,
+            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+          }
+        : tier2Updatable;
       await updateDoc(ref, {
         ...updateBody,
         updatedAt: serverTimestamp(),
@@ -834,8 +941,10 @@ export async function batchUpsertProspectDocs(
   user: User,
   prospects: Prospect[]
 ): Promise<void> {
+  assertVerifiedUser(user);
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
+  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
   const path = `workspaces/${workspaceId}/prospects`;
   const chunkSize = 400;
   const knownIds = knownProspectIdsByWorkspace.get(workspaceId);
@@ -876,15 +985,12 @@ export async function batchUpsertProspectDocs(
             teamEmails: _t,
             ...tier2Updatable
           } = payload;
-          const updateBody =
-            isCentralTeam && !isAdmin
-              ? tier2Updatable
-              : {
-                  ...tier2Updatable,
-                  ...(payload.teamEmails
-                    ? { teamEmails: payload.teamEmails }
-                    : {}),
-                };
+          const updateBody = isOwnerOfTarget
+            ? {
+                ...tier2Updatable,
+                ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+              }
+            : tier2Updatable;
           batch.update(item.ref, {
             ...updateBody,
             updatedAt: serverTimestamp(),
@@ -907,7 +1013,12 @@ export async function deleteProspectDoc(
   user: User,
   prospectId: string
 ): Promise<void> {
-  const workspaceId = getWorkspaceId(user);
+  assertVerifiedUser(user);
+  const ctx = getCachedWorkspaceContext(user);
+  const { workspaceId, isAdmin } = ctx;
+  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
+    throw new Error('ADMIN_DELETE_ONLY');
+  }
   const id = toValidDocId(prospectId);
   const path = `workspaces/${workspaceId}/prospects/${id}`;
   try {
@@ -922,8 +1033,10 @@ export async function upsertDailyLogDoc(
   user: User,
   log: DailyActivityLog
 ): Promise<void> {
+  assertVerifiedUser(user);
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
+  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
   const { id, payload } = buildDailyLogPayload(log, user.uid, workspaceId);
   const path = `workspaces/${workspaceId}/dailyLogs/${id}`;
   const ref = doc(db, 'workspaces', workspaceId, 'dailyLogs', id);
@@ -949,13 +1062,12 @@ export async function upsertDailyLogDoc(
       knownIds?.add(id);
     } else {
       const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody =
-        isCentralTeam && !isAdmin
-          ? tier2Updatable
-          : {
-              ...tier2Updatable,
-              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-            };
+      const updateBody = isOwnerOfTarget
+        ? {
+            ...tier2Updatable,
+            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+          }
+        : tier2Updatable;
       await updateDoc(ref, {
         ...updateBody,
         updatedAt: serverTimestamp(),
@@ -970,7 +1082,12 @@ export async function deleteDailyLogDoc(
   user: User,
   logId: string
 ): Promise<void> {
-  const workspaceId = getWorkspaceId(user);
+  assertVerifiedUser(user);
+  const ctx = getCachedWorkspaceContext(user);
+  const { workspaceId, isAdmin } = ctx;
+  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
+    throw new Error('ADMIN_DELETE_ONLY');
+  }
   const id = toValidDocId(logId);
   const path = `workspaces/${workspaceId}/dailyLogs/${id}`;
   try {
@@ -986,8 +1103,10 @@ export async function upsertTrainingDoc(
   traineeName: string,
   rec: TraineeRecord
 ): Promise<void> {
+  assertVerifiedUser(user);
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
+  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
   const { docId, payload } = buildTrainingPayload(
     traineeName,
     rec,
@@ -1023,13 +1142,12 @@ export async function upsertTrainingDoc(
         teamEmails: _te,
         ...tier2Updatable
       } = payload;
-      const updateBody =
-        isCentralTeam && !isAdmin
-          ? tier2Updatable
-          : {
-              ...tier2Updatable,
-              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-            };
+      const updateBody = isOwnerOfTarget
+        ? {
+            ...tier2Updatable,
+            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+          }
+        : tier2Updatable;
       await updateDoc(ref, {
         ...updateBody,
         updatedAt: serverTimestamp(),
@@ -1044,7 +1162,12 @@ export async function deleteTrainingDoc(
   user: User,
   traineeName: string
 ): Promise<void> {
-  const workspaceId = getWorkspaceId(user);
+  assertVerifiedUser(user);
+  const ctx = getCachedWorkspaceContext(user);
+  const { workspaceId, isAdmin } = ctx;
+  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
+    throw new Error('ADMIN_DELETE_ONLY');
+  }
   const docId = toTraineeDocId(traineeName);
   const path = `workspaces/${workspaceId}/trainingRecords/${docId}`;
   try {
@@ -1061,8 +1184,10 @@ export async function upsertMemberAttendanceDoc(
   user: User,
   record: MemberAttendanceRecord
 ): Promise<void> {
+  assertVerifiedUser(user);
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
+  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
   const { id, payload } = buildMemberAttendancePayload(
     record,
     user.uid,
@@ -1092,13 +1217,12 @@ export async function upsertMemberAttendanceDoc(
       knownIds?.add(id);
     } else {
       const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody =
-        isCentralTeam && !isAdmin
-          ? tier2Updatable
-          : {
-              ...tier2Updatable,
-              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-            };
+      const updateBody = isOwnerOfTarget
+        ? {
+            ...tier2Updatable,
+            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+          }
+        : tier2Updatable;
       await updateDoc(ref, {
         ...updateBody,
         updatedAt: serverTimestamp(),
@@ -1117,13 +1241,12 @@ export async function upsertMemberAttendanceDoc(
         return;
       }
       const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody =
-        isCentralTeam && !isAdmin
-          ? tier2Updatable
-          : {
-              ...tier2Updatable,
-              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-            };
+      const updateBody = isOwnerOfTarget
+        ? {
+            ...tier2Updatable,
+            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+          }
+        : tier2Updatable;
       await updateDoc(ref, {
         ...updateBody,
         updatedAt: serverTimestamp(),
@@ -1140,7 +1263,12 @@ export async function deleteMemberAttendanceDoc(
   user: User,
   recordId: string
 ): Promise<void> {
-  const workspaceId = getWorkspaceId(user);
+  assertVerifiedUser(user);
+  const ctx = getCachedWorkspaceContext(user);
+  const { workspaceId, isAdmin } = ctx;
+  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
+    throw new Error('ADMIN_DELETE_ONLY');
+  }
   const id = toValidDocId(recordId);
   const path = `workspaces/${workspaceId}/memberAttendance/${id}`;
   try {
@@ -1156,10 +1284,12 @@ export async function batchSaveMemberAttendanceDocs(
   upserts: MemberAttendanceRecord[],
   deleteIds: string[] = []
 ): Promise<void> {
+  assertVerifiedUser(user);
   if (upserts.length === 0 && deleteIds.length === 0) return;
 
   const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isCentralTeam } = ctx;
+  const { workspaceId, isAdmin } = ctx;
+  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
   const path = `workspaces/${workspaceId}/memberAttendance`;
   const knownIds = knownMemberAttDocIdsByWorkspace.get(workspaceId);
   const snapshotReady =
@@ -1197,24 +1327,25 @@ export async function batchSaveMemberAttendanceDocs(
           teamEmails: _t,
           ...tier2Updatable
         } = payload;
-        const updateBody =
-          isCentralTeam && !isAdmin
-            ? tier2Updatable
-            : {
-                ...tier2Updatable,
-                ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-              };
+        const updateBody = isOwnerOfTarget
+          ? {
+              ...tier2Updatable,
+              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
+            }
+          : tier2Updatable;
         ops.push({ kind: 'update', id, ref, updateBody });
       }
     }
 
-    for (const rawId of deleteIds) {
-      const id = toValidDocId(rawId);
-      if (snapshotReady && knownIds && !knownIds.has(id)) {
-        continue;
+    if (isOwnerOfTarget) {
+      for (const rawId of deleteIds) {
+        const id = toValidDocId(rawId);
+        if (snapshotReady && knownIds && !knownIds.has(id)) {
+          continue;
+        }
+        const ref = doc(db, 'workspaces', workspaceId, 'memberAttendance', id);
+        ops.push({ kind: 'delete', id, ref });
       }
-      const ref = doc(db, 'workspaces', workspaceId, 'memberAttendance', id);
-      ops.push({ kind: 'delete', id, ref });
     }
 
     const chunkSize = 400;

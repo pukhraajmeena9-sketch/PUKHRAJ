@@ -6,9 +6,10 @@ import {
   Zone,
 } from '../types/app';
 import { FUNNEL_STAGES, ZONES, getLocalDateKey } from '../data/constants';
+import { parseTimestampMs } from '../utils/syncMerge';
 
 export const TARGET_GOOGLE_SHEET_ID =
-  '1s2YEvF_LZdoBPg0la7EBi63QoKQR_9Epwc8Z9QBiAIs';
+  import.meta.env.VITE_TARGET_GOOGLE_SHEET_ID?.trim() || '';
 
 export const GOOGLE_SHEET_API_URL =
   import.meta.env.VITE_GOOGLE_SHEET_API_URL?.trim() ||
@@ -71,9 +72,11 @@ export function buildDailyLogRow(log: DailyActivityLog): Array<string | number> 
   ];
 }
 
+let appsScriptPostQueue: Promise<unknown> = Promise.resolve();
+
 /**
- * Sends a POST request to Google Apps Script using text/plain;charset=utf-8
- * to avoid CORS preflight (OPTIONS) failures.
+ * Sends a serialized POST request to Google Apps Script using text/plain;charset=utf-8
+ * to avoid CORS preflight (OPTIONS) failures and race conditions.
  */
 export async function postToGoogleSheetApi(
   payload: AppsScriptPostPayload
@@ -82,19 +85,30 @@ export async function postToGoogleSheetApi(
     return false;
   }
 
-  try {
-    const res = await fetch(GOOGLE_SHEET_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
-    return res.ok || res.type === 'opaque';
-  } catch (err) {
-    console.error('Google Sheet Apps Script POST failed:', err);
-    return false;
-  }
+  const run = async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(GOOGLE_SHEET_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      return res.ok || res.type === 'opaque';
+    } catch (err) {
+      console.error('Google Sheet Apps Script POST failed:', err);
+      return false;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  const next = appsScriptPostQueue.then(run, run);
+  appsScriptPostQueue = next.catch(() => {});
+  return next;
 }
 
 const pendingDebounceTimers = new Map<string, number>();
@@ -102,7 +116,7 @@ const pendingDebounceTimers = new Map<string, number>();
 export function postToGoogleSheetApiDebounced(
   debounceKey: string,
   payload: AppsScriptPostPayload,
-  delayMs = 700
+  delayMs = 1000
 ): void {
   if (!isAppsScriptConfigured()) return;
 
@@ -168,6 +182,7 @@ function normalizeProspect(raw: unknown, fallbackLeader: string): Prospect | nul
       note,
       updatedAt,
       connectupAt: updatedAt,
+      editedAt: parseTimestampMs(updatedAt) || undefined,
     };
   }
   if (raw && typeof raw === 'object') {
@@ -179,6 +194,12 @@ function normalizeProspect(raw: unknown, fallbackLeader: string): Prospect | nul
     const zoneRaw = String(obj.status ?? obj.zone ?? 'Pending').trim() as Zone;
     const note = String(obj.remark ?? obj.note ?? '').trim();
     const updatedAt = String(obj.updatedAt ?? getLocalDateKey()).trim();
+    const connectupAt = String(obj.connectupAt ?? updatedAt).trim();
+    const editedAt = Math.max(
+      parseTimestampMs(obj.editedAt as string | number | undefined),
+      parseTimestampMs(connectupAt),
+      parseTimestampMs(updatedAt)
+    );
     if (!id && !name) return null;
     return {
       id: id || `sheet_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -189,7 +210,8 @@ function normalizeProspect(raw: unknown, fallbackLeader: string): Prospect | nul
       zone: ZONES.includes(zoneRaw) ? zoneRaw : 'Pending',
       note,
       updatedAt,
-      connectupAt: String(obj.connectupAt ?? updatedAt).trim(),
+      connectupAt,
+      editedAt: editedAt || undefined,
     };
   }
   return null;
@@ -212,6 +234,7 @@ function normalizeDailyLog(raw: unknown, fallbackLeader: string): DailyActivityL
       signups: Number(raw[7]) || 0,
       note: String(raw[8] ?? '').trim(),
       createdAt: date,
+      editedAt: parseTimestampMs(date) || undefined,
     };
   }
   if (raw && typeof raw === 'object') {
@@ -219,6 +242,12 @@ function normalizeDailyLog(raw: unknown, fallbackLeader: string): DailyActivityL
     const leader = String(obj.leader ?? obj.leaderId ?? fallbackLeader).trim();
     const date = String(obj.date ?? '').trim();
     if (!date) return null;
+    const createdAt = String(obj.createdAt ?? date).trim();
+    const editedAt = Math.max(
+      parseTimestampMs(obj.editedAt as string | number | undefined),
+      parseTimestampMs(createdAt),
+      parseTimestampMs(date)
+    );
     return {
       id: String(obj.id ?? `log_${date}_${leader}`).trim(),
       leader,
@@ -229,7 +258,8 @@ function normalizeDailyLog(raw: unknown, fallbackLeader: string): DailyActivityL
       plansShown: Number(obj.plans ?? obj.plansShown) || 0,
       signups: Number(obj.signups) || 0,
       note: String(obj.remarks ?? obj.note ?? '').trim(),
-      createdAt: String(obj.createdAt ?? date).trim(),
+      createdAt,
+      editedAt: editedAt || undefined,
     };
   }
   return null;
@@ -240,7 +270,8 @@ function normalizeDailyLog(raw: unknown, fallbackLeader: string): DailyActivityL
  * via GET `${GOOGLE_SHEET_API_URL}?leaderId=...`.
  */
 export async function fetchLeaderDataFromAppsScript(
-  leaderId: string
+  leaderId: string,
+  sheetId = TARGET_GOOGLE_SHEET_ID
 ): Promise<LeaderSheetPullResult | null> {
   if (!isAppsScriptConfigured() || !leaderId.trim()) {
     return null;
@@ -249,9 +280,16 @@ export async function fetchLeaderDataFromAppsScript(
   const sep = GOOGLE_SHEET_API_URL.includes('?') ? '&' : '?';
   const url = `${GOOGLE_SHEET_API_URL}${sep}leaderId=${encodeURIComponent(
     leaderId
-  )}&sheetId=${encodeURIComponent(TARGET_GOOGLE_SHEET_ID)}`;
+  )}&sheetId=${encodeURIComponent(sheetId)}`;
 
-  const res = await fetch(url, { method: 'GET' });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'GET', signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
   if (!res.ok) {
     throw new Error(`Google Sheet sync failed (${res.status})`);
   }
