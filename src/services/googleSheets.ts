@@ -8,7 +8,15 @@ import {
   TraineeRecord,
   Zone,
 } from '../types/app';
-import { FUNNEL_STAGES, ZONES, getLocalDateKey } from '../data/constants';
+import {
+  FUNNEL_STAGES,
+  ZONES,
+  createEmptyTraineeRecord,
+  findTrainerModule,
+  getLocalDateKey,
+  getTrainerModuleTitle,
+  normalizeTraineeRecord,
+} from '../data/constants';
 import { parseTimestampMs } from '../utils/syncMerge';
 
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -205,7 +213,7 @@ function buildPersonTabsPlan(
   >();
 
   const ensureBucket = (leader: string, member: string) => {
-    const cleanLeader = cleanCell(leader) || 'PUKHRAJ';
+    const cleanLeader = cleanCell(leader) || 'Leader';
     const cleanMember = cleanCell(member) || cleanLeader;
     const key = `${cleanLeader.toLowerCase()}::${cleanMember.toLowerCase()}`;
     let existing = bucketMap.get(key);
@@ -515,7 +523,7 @@ function buildValuesPayload(
 
   // 6. Training Log & Training Checklists (sorted by Trainee Name)
   const trainingLogRows: string[][] = [
-    ['Sr No', 'Trainee Name', 'Module ID', 'Trainer Name', 'Completed'],
+    ['Sr No', 'Trainee Name', 'Training Name', 'Trainer Name', 'Completed At'],
   ];
   const trainingChecklistsRows: string[][] = [
     ['Sr No', 'Trainee Name', 'Checklist Type', 'Item No', 'Completed Date'],
@@ -525,17 +533,39 @@ function buildValuesPayload(
   let checklistSn = 1;
   Object.entries(state.trainingRecords || {})
     .sort(([a], [b]) => a.localeCompare(b))
-    .forEach(([trainee, rec]) => {
-      Object.entries(rec.log || {})
+    .forEach(([trainee, rawRec]) => {
+      const rec = normalizeTraineeRecord(rawRec);
+      const exportedTitles = new Set<string>();
+      (rec.trainingHistory || []).forEach((item) => {
+        if (!item.trainingName || !item.completedAt) return;
+        const matchedMod = findTrainerModule(item.trainingName);
+        const canonicalName = matchedMod ? matchedMod.titleEn : item.trainingName;
+        const trainer =
+          item.trainerName?.trim() ||
+          (matchedMod ? rec.trainerNames?.[matchedMod.id] || '' : '');
+        exportedTitles.add(canonicalName);
+        trainingLogRows.push([
+          String(trainingLogSn++),
+          cleanCell(trainee),
+          cleanCell(canonicalName),
+          cleanCell(trainer),
+          cleanCell(item.completedAt),
+        ]);
+      });
+
+      Object.entries(rec.trainerNames || {})
         .sort(([a], [b]) => a.localeCompare(b))
-        .forEach(([modId, entry]) => {
-          if (entry.trainer || entry.done) {
+        .forEach(([modId, trainer]) => {
+          const cleanTrainer = cleanCell(trainer);
+          if (!cleanTrainer) return;
+          const title = getTrainerModuleTitle(modId);
+          if (!exportedTitles.has(title)) {
             trainingLogRows.push([
               String(trainingLogSn++),
               cleanCell(trainee),
-              cleanCell(modId),
-              cleanCell(entry.trainer),
-              entry.done ? 'TRUE' : 'FALSE',
+              cleanCell(title),
+              cleanTrainer,
+              '',
             ]);
           }
         });
@@ -964,8 +994,8 @@ export async function pullFromGoogleSheet(
         if (!name) return null;
 
         const leaderName = isLegacyProspectFormat
-          ? (r[1] || parsedLeaders[0] || 'PUKHRAJ').trim()
-          : getCol(r, pHeaders, ['leader'], 1) || parsedLeaders[0] || 'PUKHRAJ';
+          ? (r[1] || parsedLeaders[0] || 'Leader').trim()
+          : getCol(r, pHeaders, ['leader'], 1) || parsedLeaders[0] || 'Leader';
 
         const memberName = isLegacyProspectFormat
           ? (r[9] || leaderName).trim() || leaderName
@@ -1100,16 +1130,11 @@ export async function pullFromGoogleSheet(
       })
       .filter((a): a is MemberAttendanceRecord => a !== null);
 
-    // Parse Training Records (supports both legacy 4-col and new 5-col with Sr No)
+    // Parse Training Records (supports historical format & legacy Module ID format)
     const trainingRecords: Record<string, TraineeRecord> = {};
     const ensureRec = (name: string) => {
       if (!trainingRecords[name]) {
-        trainingRecords[name] = {
-          log: {},
-          c1: {},
-          c2: {},
-          editedAt: batchTs || undefined,
-        };
+        trainingRecords[name] = createEmptyTraineeRecord(batchTs || undefined);
       }
       return trainingRecords[name];
     };
@@ -1117,25 +1142,66 @@ export async function pullFromGoogleSheet(
     const tLogRows = byTab[TAB_TRAINING_LOG] || [];
     const tLogHeaders = buildHeaderIndexMap(tLogRows[0]);
     const hasTrainingSrNo = tLogHeaders['sr no'] === 0;
+    const isHistoricalFormat =
+      'training name' in tLogHeaders || 'completed at' in tLogHeaders;
+
     tLogRows.slice(1).forEach((r) => {
       const trainee = hasTrainingSrNo
         ? getCol(r, tLogHeaders, ['trainee name'], 1)
         : (r[0] || '').trim();
-      const modId = hasTrainingSrNo
-        ? getCol(r, tLogHeaders, ['module id'], 2)
-        : (r[1] || '').trim();
-      if (!trainee || !modId) return;
-      const trainer = hasTrainingSrNo
-        ? getCol(r, tLogHeaders, ['trainer name'], 3)
-        : (r[2] || '').trim();
-      const doneRaw = hasTrainingSrNo
-        ? getCol(r, tLogHeaders, ['completed'], 4)
-        : (r[3] || '').trim();
+      if (!trainee) return;
       const rec = ensureRec(trainee);
-      rec.log[modId] = {
-        trainer,
-        done: doneRaw.toUpperCase() === 'TRUE',
-      };
+
+      if (isHistoricalFormat) {
+        const trainingNameRaw = hasTrainingSrNo
+          ? getCol(r, tLogHeaders, ['training name'], 2)
+          : (r[1] || '').trim();
+        const trainer = hasTrainingSrNo
+          ? getCol(r, tLogHeaders, ['trainer name'], 3)
+          : (r[2] || '').trim();
+        const completedAt = hasTrainingSrNo
+          ? getCol(r, tLogHeaders, ['completed at'], 4)
+          : (r[3] || '').trim();
+        if (!trainingNameRaw) return;
+        const matchedMod = findTrainerModule(trainingNameRaw);
+        const canonicalName = matchedMod ? matchedMod.titleEn : trainingNameRaw;
+        if (trainer && matchedMod) {
+          rec.trainerNames = rec.trainerNames || {};
+          rec.trainerNames[matchedMod.id] = trainer;
+        }
+        if (completedAt) {
+          rec.trainingHistory.push({
+            trainingName: canonicalName,
+            completedAt,
+            date: completedAt.slice(0, 10),
+            ...(trainer ? { trainerName: trainer } : {}),
+          });
+        }
+      } else {
+        const modId = hasTrainingSrNo
+          ? getCol(r, tLogHeaders, ['module id'], 2)
+          : (r[1] || '').trim();
+        if (!modId) return;
+        const trainer = hasTrainingSrNo
+          ? getCol(r, tLogHeaders, ['trainer name'], 3)
+          : (r[2] || '').trim();
+        const doneRaw = hasTrainingSrNo
+          ? getCol(r, tLogHeaders, ['completed'], 4)
+          : (r[3] || '').trim();
+        if (trainer) {
+          rec.trainerNames = rec.trainerNames || {};
+          rec.trainerNames[modId] = trainer;
+        }
+        if (doneRaw.toUpperCase() === 'TRUE') {
+          const todayKey = getLocalDateKey();
+          rec.trainingHistory.push({
+            trainingName: getTrainerModuleTitle(modId),
+            completedAt: todayKey,
+            date: todayKey,
+            ...(trainer ? { trainerName: trainer } : {}),
+          });
+        }
+      }
     });
 
     const tChkRows = byTab[TAB_TRAINING_CHECKLISTS] || [];

@@ -2,9 +2,11 @@ import React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   CloudOff,
   LogIn,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import { Lang, SyncStatus } from '../types/app';
 
@@ -49,6 +51,44 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({
               : 'Google Sign-In'}
         </span>
       </button>
+    );
+  }
+
+  if (status === 'pending_approval') {
+    return (
+      <span
+        role="status"
+        title={
+          userEmail
+            ? `${userEmail}: ${isHi ? 'Master Leader स्वीकृति लंबित — Firestore सिंक बंद है' : 'Pending Master Leader approval — Firestore sync blocked'}`
+            : undefined
+        }
+        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-950 whitespace-nowrap shrink-0"
+      >
+        <Clock className="h-3.5 w-3.5 text-amber-800" />
+        <span className="hidden sm:inline">
+          {isHi ? 'स्वीकृति लंबित' : 'Pending Approval'}
+        </span>
+      </span>
+    );
+  }
+
+  if (status === 'rejected_approval') {
+    return (
+      <span
+        role="status"
+        title={
+          userEmail
+            ? `${userEmail}: ${isHi ? 'ईमेल स्वीकृत नहीं — Firestore सिंक बंद है' : 'Email not approved — Firestore sync blocked'}`
+            : undefined
+        }
+        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800 whitespace-nowrap shrink-0"
+      >
+        <ShieldAlert className="h-3.5 w-3.5 text-rose-700" />
+        <span className="hidden sm:inline">
+          {isHi ? 'अस्वीकृत' : 'Not Approved'}
+        </span>
+      </span>
     );
   }
 

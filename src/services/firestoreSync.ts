@@ -2,9 +2,11 @@ import { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -16,16 +18,26 @@ import {
 } from 'firebase/firestore';
 import {
   AppState,
-  AuthorizedMemberEntry,
   DailyActivityLog,
+  EmailApprovalRecord,
+  EmailApprovalStatus,
   FunnelStage,
+  MasterRole,
   MemberAttendanceRecord,
   MemberAttendanceStatus,
   Prospect,
+  SubMasterAccount,
+  SubMasterStatus,
   TraineeRecord,
   Zone,
 } from '../types/app';
-import { FUNNEL_STAGES } from '../data/constants';
+import {
+  formatLocalDateTime,
+  FUNNEL_STAGES,
+  isMasterAdminEmail,
+  MASTER_ADMIN_EMAIL,
+  normalizeTraineeRecord,
+} from '../data/constants';
 import { auth, db } from './firebaseAuth';
 
 export enum OperationType {
@@ -69,11 +81,6 @@ export function isFirestorePermissionError(error: unknown): boolean {
   return /permission[-_ ]?denied|missing or insufficient permissions/i.test(msg);
 }
 
-export function isAdminDeleteOnlyError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  return msg.includes('ADMIN_DELETE_ONLY');
-}
-
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -104,18 +111,26 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export const CENTRAL_WORKSPACE_ID = 'pukhraj-team';
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'mosampukhraj@gmail.com';
-
 export interface WorkspaceContext {
   workspaceId: string;
-  isAdmin: boolean;
-  isAuthorizedMember: boolean;
+  ownerId: string;
+  role: MasterRole;
+  parentWorkspaceId?: string;
+  childMasterName?: string;
+  childMasterPin?: string;
+  designatedEmail?: string;
 }
 
+const SUBCOLLECTION_QUERY_LIMITS = {
+  prospects: 500,
+  dailyLogs: 365,
+  trainingRecords: 200,
+  memberAttendance: 500,
+} as const;
+
+const approvedSessionEmailByUid = new Map<string, string>();
 const resolvedContextByUid = new Map<string, WorkspaceContext>();
 const ensuredWorkspaceKeys = new Set<string>();
-const activeTeamEmailsByWorkspace = new Map<string, string[]>();
 const knownWorkspaceExistsById = new Set<string>();
 const workspaceSnapshotReadyById = new Set<string>();
 const knownProspectIdsByWorkspace = new Map<string, Set<string>>();
@@ -123,15 +138,26 @@ const prospectSnapshotReadyByWorkspace = new Map<string, boolean>();
 const knownDailyLogIdsByWorkspace = new Map<string, Set<string>>();
 const dailyLogSnapshotReadyByWorkspace = new Map<string, boolean>();
 const knownTrainingDocIdsByWorkspace = new Map<string, Set<string>>();
+const legacyTrainingDocIdsByWorkspace = new Map<string, Set<string>>();
 const trainingSnapshotReadyByWorkspace = new Map<string, boolean>();
 const knownMemberAttDocIdsByWorkspace = new Map<string, Set<string>>();
 const memberAttSnapshotReadyByWorkspace = new Map<string, boolean>();
 let lastActiveUid: string | null = null;
 
+export function areWorkspaceSnapshotsReady(workspaceId: string): boolean {
+  return (
+    workspaceSnapshotReadyById.has(workspaceId) &&
+    prospectSnapshotReadyByWorkspace.get(workspaceId) === true &&
+    dailyLogSnapshotReadyByWorkspace.get(workspaceId) === true &&
+    trainingSnapshotReadyByWorkspace.get(workspaceId) === true &&
+    memberAttSnapshotReadyByWorkspace.get(workspaceId) === true
+  );
+}
+
 export function resetFirestoreSyncCaches(): void {
+  approvedSessionEmailByUid.clear();
   resolvedContextByUid.clear();
   ensuredWorkspaceKeys.clear();
-  activeTeamEmailsByWorkspace.clear();
   knownWorkspaceExistsById.clear();
   workspaceSnapshotReadyById.clear();
   knownProspectIdsByWorkspace.clear();
@@ -139,6 +165,7 @@ export function resetFirestoreSyncCaches(): void {
   knownDailyLogIdsByWorkspace.clear();
   dailyLogSnapshotReadyByWorkspace.clear();
   knownTrainingDocIdsByWorkspace.clear();
+  legacyTrainingDocIdsByWorkspace.clear();
   trainingSnapshotReadyByWorkspace.clear();
   knownMemberAttDocIdsByWorkspace.clear();
   memberAttSnapshotReadyByWorkspace.clear();
@@ -148,6 +175,12 @@ export function resetFirestoreSyncCaches(): void {
 export function toValidDocId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   return cleaned || `doc_${Date.now()}`;
+}
+
+export function toEmailApprovalDocId(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const cleaned = normalized.replace(/[^a-z0-9_-]/g, '_').slice(0, 128);
+  return cleaned || 'invalid_email';
 }
 
 function shortHashId(input: string): string {
@@ -172,14 +205,6 @@ export function toMemberAttendanceDocId(
   return toValidDocId(`ma_${date}_${shortHashId(key)}`);
 }
 
-export function emailToDocKey(email: string): string {
-  return email
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_')
-    .slice(0, 128);
-}
-
 export function toTraineeDocId(traineeName: string): string {
   let hex = '';
   for (let i = 0; i < traineeName.length; i++) {
@@ -188,94 +213,190 @@ export function toTraineeDocId(traineeName: string): string {
   return toValidDocId(`tr_${hex}`).slice(0, 128);
 }
 
-export function isBootstrappedAdminUser(user: User | null | undefined): boolean {
-  return Boolean(
-    user &&
-      !user.isAnonymous &&
-      user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL &&
-      user.emailVerified
-  );
-}
-
 function assertVerifiedUser(user: User | null | undefined): asserts user is User {
   if (!user || user.isAnonymous || !user.emailVerified || !user.email) {
     throw new Error('Verified Google email sign-in is required for Firestore access.');
   }
 }
 
-export async function resolveWorkspaceContext(
-  user: User
-): Promise<WorkspaceContext> {
+export function setApprovedEmailSession(
+  user: User | null | undefined,
+  isApproved: boolean
+): void {
+  if (!user || !user.email) return;
+  const emailLower = user.email.trim().toLowerCase();
+  if (isApproved || isMasterAdminEmail(emailLower)) {
+    approvedSessionEmailByUid.set(user.uid, emailLower);
+  } else {
+    approvedSessionEmailByUid.delete(user.uid);
+    resolvedContextByUid.delete(user.uid);
+  }
+}
+
+function assertApprovedEmailSession(
+  user: User | null | undefined
+): asserts user is User {
   assertVerifiedUser(user);
+  const emailLower = (user.email || '').trim().toLowerCase();
+  if (isMasterAdminEmail(emailLower)) {
+    approvedSessionEmailByUid.set(user.uid, emailLower);
+    return;
+  }
+  if (approvedSessionEmailByUid.get(user.uid) !== emailLower) {
+    throw new Error(
+      'Firestore sync is strictly disabled until Master Leader approves this email.'
+    );
+  }
+}
+
+export async function resolveWorkspaceContext(
+  user: User,
+  overrideChildWorkspaceId?: string | null,
+  approvalRec?: EmailApprovalRecord | null
+): Promise<WorkspaceContext> {
+  assertApprovedEmailSession(user);
   if (lastActiveUid && lastActiveUid !== user.uid) {
     resetFirestoreSyncCaches();
+    approvedSessionEmailByUid.set(
+      user.uid,
+      (user.email || '').trim().toLowerCase()
+    );
   }
   lastActiveUid = user.uid;
 
-  const cached = resolvedContextByUid.get(user.uid);
-  if (cached) return cached;
+  const uid = toValidDocId(user.uid);
+  const emailLower = (user.email || '').trim().toLowerCase();
 
-  if (isBootstrappedAdminUser(user)) {
-    const ctx: WorkspaceContext = {
-      workspaceId: CENTRAL_WORKSPACE_ID,
-      isAdmin: true,
-      isAuthorizedMember: true,
-    };
-    resolvedContextByUid.set(user.uid, ctx);
-    return ctx;
+  // 1. Check if this verified Google email is designated as an isolated Child Master
+  if (emailLower && !isMasterAdminEmail(emailLower)) {
+    try {
+      const assignedQ = query(
+        collection(db, 'subMasterAccounts'),
+        where('designatedEmail', '==', emailLower),
+        where('status', '==', 'active'),
+        limit(1)
+      );
+      const assignedSnap = await getDocs(assignedQ);
+      if (!assignedSnap.empty) {
+        const subDoc = assignedSnap.docs[0];
+        const data = subDoc.data();
+        const childCtx: WorkspaceContext = {
+          workspaceId: toValidDocId(String(data.id || subDoc.id)),
+          ownerId: uid,
+          role: 'child_master',
+          parentWorkspaceId: String(data.parentWorkspaceId || ''),
+          childMasterName: String(data.name || 'Child Master'),
+          childMasterPin: String(data.childPin || ''),
+          designatedEmail: emailLower,
+        };
+        resolvedContextByUid.set(user.uid, childCtx);
+        return childCtx;
+      }
+    } catch (error) {
+      if (!isFirestoreOfflineError(error)) {
+        console.warn('Sub-master assignment lookup failed:', error);
+      }
+    }
   }
 
-  // Verify explicit authorization in workspaces/pukhraj-team/authorizedMembers
-  const cleanEmail = (user.email ?? '').trim().toLowerCase();
-  const memberKey = emailToDocKey(cleanEmail);
-  try {
-    const memberSnap = await getDoc(
-      doc(db, 'workspaces', CENTRAL_WORKSPACE_ID, 'authorizedMembers', memberKey)
-    );
-    if (
-      memberSnap.exists() &&
-      String(memberSnap.data()?.email || '').toLowerCase() === cleanEmail
-    ) {
-      const ctx: WorkspaceContext = {
-        workspaceId: CENTRAL_WORKSPACE_ID,
-        isAdmin: false,
-        isAuthorizedMember: true,
+  // 2. If switching into a same-account isolated Child Workspace, validate it
+  if (overrideChildWorkspaceId) {
+    const cleanChildId = toValidDocId(overrideChildWorkspaceId);
+    if (cleanChildId !== uid) {
+      try {
+        const subSnap = await getDoc(doc(db, 'subMasterAccounts', cleanChildId));
+        if (subSnap.exists()) {
+          const data = subSnap.data();
+          if (
+            data.parentOwnerId === uid &&
+            String(data.designatedEmail || '') === '' &&
+            data.status === 'active'
+          ) {
+            const childCtx: WorkspaceContext = {
+              workspaceId: cleanChildId,
+              ownerId: uid,
+              role: 'child_master',
+              parentWorkspaceId: uid,
+              childMasterName: String(data.name || 'Child Master'),
+              childMasterPin: String(data.childPin || ''),
+              designatedEmail: '',
+            };
+            resolvedContextByUid.set(user.uid, childCtx);
+            return childCtx;
+          }
+        }
+      } catch (error) {
+        if (!isFirestoreOfflineError(error)) {
+          console.warn('Child workspace lookup failed:', error);
+        }
+      }
+    }
+  }
+
+  // 3. Approved non-master user bound to the Master Leader's shared workspace
+  if (emailLower && !isMasterAdminEmail(emailLower)) {
+    let targetMasterWorkspaceId = String(
+      approvalRec?.masterWorkspaceId || ''
+    ).trim();
+    if (!targetMasterWorkspaceId) {
+      try {
+        const approvalSnap = await getDoc(
+          doc(db, 'emailApprovals', toEmailApprovalDocId(emailLower))
+        );
+        if (approvalSnap.exists()) {
+          const data = approvalSnap.data();
+          if (data.status === 'approved') {
+            targetMasterWorkspaceId = String(data.masterWorkspaceId || '').trim();
+          }
+        }
+      } catch {
+        // Ignore offline/read fallback failure
+      }
+    }
+    if (targetMasterWorkspaceId && toValidDocId(targetMasterWorkspaceId) !== uid) {
+      const cleanMasterWsId = toValidDocId(targetMasterWorkspaceId);
+      const memberCtx: WorkspaceContext = {
+        workspaceId: cleanMasterWsId,
+        ownerId: uid,
+        role: 'approved_member',
+        parentWorkspaceId: cleanMasterWsId,
       };
-      resolvedContextByUid.set(user.uid, ctx);
-      return ctx;
+      resolvedContextByUid.set(user.uid, memberCtx);
+      return memberCtx;
     }
-  } catch (err) {
-    if (isFirestoreOfflineError(err)) {
-      throw err;
-    }
-    // Permission denied or unauthorized: fall back cleanly to isolated personal workspace
   }
 
-  const personalCtx: WorkspaceContext = {
-    workspaceId: toValidDocId(user.uid),
-    isAdmin: false,
-    isAuthorizedMember: false,
+  const parentCtx: WorkspaceContext = {
+    workspaceId: uid,
+    ownerId: uid,
+    role: 'parent',
   };
-  resolvedContextByUid.set(user.uid, personalCtx);
-  return personalCtx;
+  resolvedContextByUid.set(user.uid, parentCtx);
+  return parentCtx;
 }
 
 export function getCachedWorkspaceContext(user: User): WorkspaceContext {
-  assertVerifiedUser(user);
+  assertApprovedEmailSession(user);
+  if (lastActiveUid && lastActiveUid !== user.uid) {
+    resetFirestoreSyncCaches();
+    approvedSessionEmailByUid.set(
+      user.uid,
+      (user.email || '').trim().toLowerCase()
+    );
+  }
+  lastActiveUid = user.uid;
+
   const existing = resolvedContextByUid.get(user.uid);
   if (existing) return existing;
-  if (isBootstrappedAdminUser(user)) {
-    return {
-      workspaceId: CENTRAL_WORKSPACE_ID,
-      isAdmin: true,
-      isAuthorizedMember: true,
-    };
-  }
-  return {
-    workspaceId: toValidDocId(user.uid),
-    isAdmin: false,
-    isAuthorizedMember: false,
+
+  const uid = toValidDocId(user.uid);
+  const ctx: WorkspaceContext = {
+    workspaceId: uid,
+    ownerId: uid,
+    role: 'parent',
   };
+  resolvedContextByUid.set(user.uid, ctx);
+  return ctx;
 }
 
 export function getWorkspaceId(user: User): string {
@@ -302,32 +423,6 @@ function sanitizeZone(zone: string): Zone {
   return zone === 'Done' ? 'Done' : 'Pending';
 }
 
-function sanitizeTeamEmails(emails?: string[]): string[] {
-  if (!Array.isArray(emails)) return [];
-  const unique = Array.from(
-    new Set(
-      emails
-        .map((e) => String(e || '').trim().toLowerCase())
-        .filter((e) => e.length >= 3 && e.length <= 150)
-    )
-  );
-  return unique.slice(0, 50);
-}
-
-function getTeamEmailsForWorkspace(
-  workspaceId: string,
-  fallback?: string[]
-): string[] | undefined {
-  const cached = activeTeamEmailsByWorkspace.get(workspaceId);
-  if (cached && cached.length > 0) return cached;
-  const cleaned = sanitizeTeamEmails(fallback);
-  if (cleaned.length > 0) {
-    activeTeamEmailsByWorkspace.set(workspaceId, cleaned);
-    return cleaned;
-  }
-  return undefined;
-}
-
 function sanitizeWorkspaceFields(
   state: AppState,
   ownerId: string,
@@ -349,8 +444,9 @@ function sanitizeWorkspaceFields(
         : [];
     });
 
-  const base: Record<string, unknown> = {
+  return {
     ownerId: toValidDocId(ownerId),
+    workspaceId: toValidDocId(workspaceId),
     challengeStartDate: clamp(state.challengeStartDate, 20),
     leaders: (state.leaders || []).slice(0, 100).map((l) => clamp(l, 100)),
     leaderPins: safeLeaderPins,
@@ -361,12 +457,6 @@ function sanitizeWorkspaceFields(
     spreadsheetId: clamp(state.spreadsheetId || '', 200),
     spreadsheetTitle: clamp(state.spreadsheetTitle || '', 200),
   };
-
-  const teamEmails = getTeamEmailsForWorkspace(workspaceId, state.teamEmails);
-  if (teamEmails !== undefined) {
-    base.teamEmails = teamEmails;
-  }
-  return base;
 }
 
 function buildProspectPayload(
@@ -379,8 +469,8 @@ function buildProspectPayload(
     id,
     ownerId: toValidDocId(ownerId),
     workspaceId: toValidDocId(workspaceId),
-    leader: clamp(p.leader || 'PUKHRAJ', 100) || 'PUKHRAJ',
-    member: clamp(p.member || p.leader || 'PUKHRAJ', 100),
+    leader: clamp(p.leader || 'Leader', 100) || 'Leader',
+    member: clamp(p.member || p.leader || 'Leader', 100),
     name: clamp(p.name || '', 200),
     phone: clamp(p.phone || '—', 40),
     zone: sanitizeZone(p.zone),
@@ -396,10 +486,6 @@ function buildProspectPayload(
   ) {
     payload.slotNumber = Math.floor(p.slotNumber);
   }
-  const teamEmails = getTeamEmailsForWorkspace(workspaceId);
-  if (teamEmails !== undefined) {
-    payload.teamEmails = teamEmails;
-  }
   return { id, payload };
 }
 
@@ -413,8 +499,8 @@ function buildDailyLogPayload(
     id,
     ownerId: toValidDocId(ownerId),
     workspaceId: toValidDocId(workspaceId),
-    leader: clamp(l.leader || 'PUKHRAJ', 100) || 'PUKHRAJ',
-    member: clamp(l.member || l.leader || 'PUKHRAJ', 100),
+    leader: clamp(l.leader || 'Leader', 100) || 'Leader',
+    member: clamp(l.member || l.leader || 'Leader', 100),
     date: clamp(l.date || '', 20) || '2026-01-01',
     callsDone: clampNum(l.callsDone),
     infoGiven: clampNum(l.infoGiven),
@@ -424,10 +510,6 @@ function buildDailyLogPayload(
     note: clamp(l.note || '', 1000),
     createdAtLabel: clamp(l.createdAt || '', 64),
   };
-  const teamEmails = getTeamEmailsForWorkspace(workspaceId);
-  if (teamEmails !== undefined) {
-    payload.teamEmails = teamEmails;
-  }
   return { id, payload };
 }
 
@@ -438,25 +520,37 @@ function buildTrainingPayload(
   workspaceId: string
 ) {
   const docId = toTraineeDocId(traineeName);
-  const safeLog: Record<string, { trainer: string; done: boolean }> = {};
-  Object.entries(rec.log || {})
+  const normalized = normalizeTraineeRecord(rec);
+  const safeHistory = normalized.trainingHistory
+    .filter((item) => item && item.trainingName && item.completedAt)
+    .slice(0, 200)
+    .map((item) => ({
+      trainingName: clamp(item.trainingName, 150),
+      completedAt: clamp(item.completedAt, 64),
+      date: clamp(item.date || item.completedAt.slice(0, 10), 64),
+      trainerName: clamp(item.trainerName || '', 100),
+    }));
+
+  const safeTrainerNames: Record<string, string> = {};
+  Object.entries(normalized.trainerNames || {})
     .slice(0, 50)
     .forEach(([k, v]) => {
-      safeLog[clamp(k, 50)] = {
-        trainer: clamp(v?.trainer || '', 100),
-        done: Boolean(v?.done),
-      };
+      const cleanKey = clamp(k, 50);
+      const cleanVal = clamp(v || '', 100);
+      if (cleanKey && cleanVal) {
+        safeTrainerNames[cleanKey] = cleanVal;
+      }
     });
 
   const safeC1: Record<string, string> = {};
-  Object.entries(rec.c1 || {})
+  Object.entries(normalized.c1 || {})
     .slice(0, 100)
     .forEach(([k, v]) => {
       safeC1[clamp(k, 20)] = clamp(v, 32);
     });
 
   const safeC2: Record<string, string> = {};
-  Object.entries(rec.c2 || {})
+  Object.entries(normalized.c2 || {})
     .slice(0, 100)
     .forEach(([k, v]) => {
       safeC2[clamp(k, 20)] = clamp(v, 32);
@@ -466,14 +560,11 @@ function buildTrainingPayload(
     traineeName: clamp(traineeName, 150),
     ownerId: toValidDocId(ownerId),
     workspaceId: toValidDocId(workspaceId),
-    log: safeLog,
+    trainingHistory: safeHistory,
+    trainerNames: safeTrainerNames,
     c1: safeC1,
     c2: safeC2,
   };
-  const teamEmails = getTeamEmailsForWorkspace(workspaceId);
-  if (teamEmails !== undefined) {
-    payload.teamEmails = teamEmails;
-  }
 
   return { docId, payload };
 }
@@ -494,17 +585,13 @@ function buildMemberAttendancePayload(
     id,
     ownerId: toValidDocId(ownerId),
     workspaceId: toValidDocId(workspaceId),
-    leader: clamp(rec.leader || 'PUKHRAJ', 100) || 'PUKHRAJ',
+    leader: clamp(rec.leader || 'Leader', 100) || 'Leader',
     memberName: clamp(rec.memberName || rec.leader || 'Member', 100) || 'Member',
     date: clamp(rec.date || '2026-01-01', 20) || '2026-01-01',
     status: sanitizeMemberAttendanceStatus(rec.status),
     note: clamp(rec.note || '', 300),
     markedAt: clamp(rec.markedAt || '', 64),
   };
-  const teamEmails = getTeamEmailsForWorkspace(workspaceId);
-  if (teamEmails !== undefined) {
-    payload.teamEmails = teamEmails;
-  }
   return { id, payload };
 }
 
@@ -515,7 +602,6 @@ export interface WorkspaceRealtimeCallbacks {
     leaderPins?: Record<string, string>;
     leaderMembers?: Record<string, string[]>;
     completedTrainees?: string[];
-    teamEmails?: string[];
     spreadsheetId?: string;
     spreadsheetTitle?: string;
   }) => void;
@@ -527,10 +613,13 @@ export interface WorkspaceRealtimeCallbacks {
 
 export async function ensureWorkspaceAndSeedIfNeeded(
   user: User,
-  localState: AppState
+  localState: AppState,
+  explicitCtx?: WorkspaceContext
 ): Promise<WorkspaceContext> {
-  const ctx = await resolveWorkspaceContext(user);
-  const { workspaceId } = ctx;
+  assertApprovedEmailSession(user);
+  const ctx = explicitCtx || (await resolveWorkspaceContext(user));
+  resolvedContextByUid.set(user.uid, ctx);
+  const { workspaceId, ownerId } = ctx;
   const sessionKey = `${workspaceId}::${user.uid}`;
   if (ensuredWorkspaceKeys.has(sessionKey)) {
     return ctx;
@@ -546,11 +635,31 @@ export async function ensureWorkspaceAndSeedIfNeeded(
     handleFirestoreError(error, OperationType.GET, wsPath);
   }
 
+  if (ctx.role === 'approved_member') {
+    if (wsSnap.exists()) {
+      knownWorkspaceExistsById.add(workspaceId);
+      workspaceSnapshotReadyById.add(workspaceId);
+    }
+    ensuredWorkspaceKeys.add(sessionKey);
+    return ctx;
+  }
+
   if (!wsSnap.exists()) {
-    const baseFields = sanitizeWorkspaceFields(localState, user.uid, workspaceId);
+    const baseFields = sanitizeWorkspaceFields(localState, ownerId, workspaceId);
+    const childMeta =
+      ctx.role === 'child_master'
+        ? {
+            workspaceType: 'child',
+            parentWorkspaceId: toValidDocId(ctx.parentWorkspaceId || ownerId),
+            ...(ctx.childMasterName
+              ? { childMasterName: clamp(ctx.childMasterName, 100) }
+              : {}),
+          }
+        : {};
     try {
       await setDoc(wsRef, {
         ...baseFields,
+        ...childMeta,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -570,20 +679,190 @@ export async function ensureWorkspaceAndSeedIfNeeded(
     )) {
       await upsertTrainingDoc(user, traineeName, rec);
     }
+    if (localState.memberAttendance && localState.memberAttendance.length > 0) {
+      await batchSaveMemberAttendanceDocs(user, localState.memberAttendance, []);
+    }
   } else {
     knownWorkspaceExistsById.add(workspaceId);
-    const data = wsSnap.data();
-    const remoteEmails = sanitizeTeamEmails(data?.teamEmails);
-    if (remoteEmails.length > 0) {
-      activeTeamEmailsByWorkspace.set(workspaceId, remoteEmails);
-    } else {
-      activeTeamEmailsByWorkspace.delete(workspaceId);
-    }
   }
 
   workspaceSnapshotReadyById.add(workspaceId);
   ensuredWorkspaceKeys.add(sessionKey);
   return ctx;
+}
+
+export interface HydratedWorkspaceSnapshot {
+  workspace: {
+    challengeStartDate?: string;
+    leaders?: string[];
+    leaderPins?: Record<string, string>;
+    leaderMembers?: Record<string, string[]>;
+    completedTrainees?: string[];
+    spreadsheetId?: string;
+    spreadsheetTitle?: string;
+  } | null;
+  prospects: Prospect[];
+  dailyLogs: DailyActivityLog[];
+  trainingRecords: Record<string, TraineeRecord>;
+  memberAttendance: MemberAttendanceRecord[];
+}
+
+export async function pullWorkspaceSnapshotOnce(
+  user: User,
+  explicitCtx?: WorkspaceContext
+): Promise<HydratedWorkspaceSnapshot> {
+  assertApprovedEmailSession(user);
+  const ctx = explicitCtx || getCachedWorkspaceContext(user);
+  const { workspaceId } = ctx;
+
+  const extractEditedMs = (rawUpdatedAt: unknown): number | undefined => {
+    if (
+      rawUpdatedAt &&
+      typeof rawUpdatedAt === 'object' &&
+      'toMillis' in rawUpdatedAt &&
+      typeof (rawUpdatedAt as { toMillis?: unknown }).toMillis === 'function'
+    ) {
+      return (rawUpdatedAt as { toMillis: () => number }).toMillis();
+    }
+    return undefined;
+  };
+
+  const buildOneShotQuery = (
+    subcollection: keyof typeof SUBCOLLECTION_QUERY_LIMITS
+  ) =>
+    query(
+      collection(db, 'workspaces', workspaceId, subcollection),
+      where('workspaceId', '==', workspaceId),
+      limit(SUBCOLLECTION_QUERY_LIMITS[subcollection])
+    );
+
+  const [wsSnap, prospectsSnap, logsSnap, trainingSnap, attSnap] =
+    await Promise.all([
+      getDoc(doc(db, 'workspaces', workspaceId)),
+      getDocs(buildOneShotQuery('prospects')),
+      getDocs(buildOneShotQuery('dailyLogs')),
+      getDocs(buildOneShotQuery('trainingRecords')),
+      getDocs(buildOneShotQuery('memberAttendance')),
+    ]);
+
+  workspaceSnapshotReadyById.add(workspaceId);
+  let workspace: HydratedWorkspaceSnapshot['workspace'] = null;
+  if (wsSnap.exists()) {
+    knownWorkspaceExistsById.add(workspaceId);
+    const data = wsSnap.data();
+    workspace = {
+      challengeStartDate: data.challengeStartDate,
+      leaders: Array.isArray(data.leaders) ? data.leaders : undefined,
+      leaderPins:
+        data.leaderPins && typeof data.leaderPins === 'object'
+          ? data.leaderPins
+          : undefined,
+      leaderMembers:
+        data.leaderMembers && typeof data.leaderMembers === 'object'
+          ? data.leaderMembers
+          : undefined,
+      completedTrainees: Array.isArray(data.completedTrainees)
+        ? data.completedTrainees
+        : undefined,
+      spreadsheetId:
+        typeof data.spreadsheetId === 'string' ? data.spreadsheetId : undefined,
+      spreadsheetTitle:
+        typeof data.spreadsheetTitle === 'string'
+          ? data.spreadsheetTitle
+          : undefined,
+    };
+  } else {
+    knownWorkspaceExistsById.delete(workspaceId);
+  }
+
+  const pIdSet = new Set<string>();
+  const prospects: Prospect[] = prospectsSnap.docs.map((d) => {
+    pIdSet.add(d.id);
+    const data = d.data();
+    return {
+      id: String(data.id || d.id),
+      leader: String(data.leader || ''),
+      member: data.member ? String(data.member) : undefined,
+      name: String(data.name || ''),
+      phone: String(data.phone || '—'),
+      zone: sanitizeZone(String(data.zone || 'Pending')),
+      stage: sanitizeStage(String(data.stage || 'Name List')),
+      note: String(data.note || ''),
+      updatedAt: String(data.dateKey || ''),
+      connectupAt: data.connectupAt ? String(data.connectupAt) : undefined,
+      slotNumber:
+        typeof data.slotNumber === 'number' ? data.slotNumber : undefined,
+      editedAt: extractEditedMs(data.updatedAt),
+    };
+  });
+  prospects.sort((a, b) => (a.slotNumber ?? 999999) - (b.slotNumber ?? 999999));
+  knownProspectIdsByWorkspace.set(workspaceId, pIdSet);
+  prospectSnapshotReadyByWorkspace.set(workspaceId, true);
+
+  const lIdSet = new Set<string>();
+  const dailyLogs: DailyActivityLog[] = logsSnap.docs.map((d) => {
+    lIdSet.add(d.id);
+    const data = d.data();
+    return {
+      id: String(data.id || d.id),
+      leader: String(data.leader || ''),
+      member: data.member ? String(data.member) : undefined,
+      date: String(data.date || ''),
+      callsDone: Number(data.callsDone || 0),
+      infoGiven: Number(data.infoGiven || 0),
+      detailGiven: typeof data.detailGiven === 'number' ? data.detailGiven : 0,
+      plansShown: Number(data.plansShown || 0),
+      signups: Number(data.signups || 0),
+      note: String(data.note || ''),
+      createdAt: String(data.createdAtLabel || ''),
+      editedAt: extractEditedMs(data.updatedAt),
+    };
+  });
+  knownDailyLogIdsByWorkspace.set(workspaceId, lIdSet);
+  dailyLogSnapshotReadyByWorkspace.set(workspaceId, true);
+
+  const tIdSet = new Set<string>();
+  const tLegacySet = new Set<string>();
+  const trainingRecords: Record<string, TraineeRecord> = {};
+  trainingSnap.docs.forEach((d) => {
+    tIdSet.add(d.id);
+    const data = d.data();
+    if ('log' in data) tLegacySet.add(d.id);
+    const name = String(data.traineeName || d.id);
+    trainingRecords[name] = normalizeTraineeRecord({
+      ...data,
+      editedAt: extractEditedMs(data.updatedAt),
+    });
+  });
+  knownTrainingDocIdsByWorkspace.set(workspaceId, tIdSet);
+  legacyTrainingDocIdsByWorkspace.set(workspaceId, tLegacySet);
+  trainingSnapshotReadyByWorkspace.set(workspaceId, true);
+
+  const aIdSet = new Set<string>();
+  const memberAttendance: MemberAttendanceRecord[] = attSnap.docs.map((d) => {
+    aIdSet.add(d.id);
+    const data = d.data();
+    return {
+      id: String(data.id || d.id),
+      date: String(data.date || ''),
+      leader: String(data.leader || ''),
+      memberName: String(data.memberName || ''),
+      status: sanitizeMemberAttendanceStatus(String(data.status || 'Absent')),
+      note: data.note ? String(data.note) : '',
+      markedAt: String(data.markedAt || ''),
+      editedAt: extractEditedMs(data.updatedAt),
+    };
+  });
+  knownMemberAttDocIdsByWorkspace.set(workspaceId, aIdSet);
+  memberAttSnapshotReadyByWorkspace.set(workspaceId, true);
+
+  return {
+    workspace,
+    prospects,
+    dailyLogs,
+    trainingRecords,
+    memberAttendance,
+  };
 }
 
 export function subscribeToWorkspaceRealtime(
@@ -592,9 +871,9 @@ export function subscribeToWorkspaceRealtime(
   onSyncError?: (err: Error) => void,
   explicitCtx?: WorkspaceContext
 ): Unsubscribe {
-  assertVerifiedUser(user);
+  assertApprovedEmailSession(user);
   const ctx = explicitCtx || getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin, isAuthorizedMember } = ctx;
+  const { workspaceId } = ctx;
 
   const wsPath = `workspaces/${workspaceId}`;
   const prospectsPath = `${wsPath}/prospects`;
@@ -624,12 +903,6 @@ export function subscribeToWorkspaceRealtime(
       }
       knownWorkspaceExistsById.add(workspaceId);
       const data = snapshot.data();
-      const teamEmails = sanitizeTeamEmails(data.teamEmails);
-      if (teamEmails.length > 0) {
-        activeTeamEmailsByWorkspace.set(workspaceId, teamEmails);
-      } else {
-        activeTeamEmailsByWorkspace.delete(workspaceId);
-      }
       callbacks.onWorkspaceUpdate({
         challengeStartDate: data.challengeStartDate,
         leaders: Array.isArray(data.leaders) ? data.leaders : undefined,
@@ -644,7 +917,6 @@ export function subscribeToWorkspaceRealtime(
         completedTrainees: Array.isArray(data.completedTrainees)
           ? data.completedTrainees
           : undefined,
-        teamEmails: Array.isArray(data.teamEmails) ? teamEmails : undefined,
         spreadsheetId:
           typeof data.spreadsheetId === 'string'
             ? data.spreadsheetId
@@ -665,22 +937,14 @@ export function subscribeToWorkspaceRealtime(
   );
 
   const buildScopedQuery = (
-    subcollection:
-      | 'prospects'
-      | 'dailyLogs'
-      | 'trainingRecords'
-      | 'memberAttendance'
+    subcollection: keyof typeof SUBCOLLECTION_QUERY_LIMITS
   ) => {
     const colRef = collection(db, 'workspaces', workspaceId, subcollection);
-    if (isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID) {
-      return colRef;
-    }
-    if (isAuthorizedMember) {
-      const guardField =
-        subcollection === 'trainingRecords' ? 'traineeName' : 'leader';
-      return query(colRef, where(guardField, '>=', ''));
-    }
-    return query(colRef, where('ownerId', '==', user.uid));
+    return query(
+      colRef,
+      where('workspaceId', '==', workspaceId),
+      limit(SUBCOLLECTION_QUERY_LIMITS[subcollection])
+    );
   };
 
   const unsubProspects = onSnapshot(
@@ -692,7 +956,7 @@ export function subscribeToWorkspaceRealtime(
         const data = d.data();
         return {
           id: String(data.id || d.id),
-          leader: String(data.leader || 'PUKHRAJ'),
+          leader: String(data.leader || ''),
           member: data.member ? String(data.member) : undefined,
           name: String(data.name || ''),
           phone: String(data.phone || '—'),
@@ -728,7 +992,7 @@ export function subscribeToWorkspaceRealtime(
         const data = d.data();
         return {
           id: String(data.id || d.id),
-          leader: String(data.leader || 'PUKHRAJ'),
+          leader: String(data.leader || ''),
           member: data.member ? String(data.member) : undefined,
           date: String(data.date || ''),
           callsDone: Number(data.callsDone || 0),
@@ -759,33 +1023,22 @@ export function subscribeToWorkspaceRealtime(
     buildScopedQuery('trainingRecords'),
     (snapshot) => {
       const idSet = new Set<string>();
+      const legacySet = new Set<string>();
       const map: Record<string, TraineeRecord> = {};
       snapshot.docs.forEach((d) => {
         idSet.add(d.id);
         const data = d.data();
+        if ('log' in data) {
+          legacySet.add(d.id);
+        }
         const name = String(data.traineeName || d.id);
-        const c1Num: Record<number, string> = {};
-        Object.entries((data.c1 as Record<string, string>) || {}).forEach(
-          ([k, v]) => {
-            const idx = Number(k);
-            if (!Number.isNaN(idx)) c1Num[idx] = String(v);
-          }
-        );
-        const c2Num: Record<number, string> = {};
-        Object.entries((data.c2 as Record<string, string>) || {}).forEach(
-          ([k, v]) => {
-            const idx = Number(k);
-            if (!Number.isNaN(idx)) c2Num[idx] = String(v);
-          }
-        );
-        map[name] = {
-          log: (data.log as TraineeRecord['log']) || {},
-          c1: c1Num,
-          c2: c2Num,
+        map[name] = normalizeTraineeRecord({
+          ...data,
           editedAt: extractEditedMs(data.updatedAt),
-        };
+        });
       });
       knownTrainingDocIdsByWorkspace.set(workspaceId, idSet);
+      legacyTrainingDocIdsByWorkspace.set(workspaceId, legacySet);
       trainingSnapshotReadyByWorkspace.set(workspaceId, true);
       callbacks.onTrainingRecordsUpdate(map);
     },
@@ -808,7 +1061,7 @@ export function subscribeToWorkspaceRealtime(
         return {
           id: String(data.id || d.id),
           date: String(data.date || ''),
-          leader: String(data.leader || 'PUKHRAJ'),
+          leader: String(data.leader || ''),
           memberName: String(data.memberName || ''),
           status: sanitizeMemberAttendanceStatus(String(data.status || 'Absent')),
           note: data.note ? String(data.note) : '',
@@ -842,12 +1095,11 @@ export async function syncWorkspaceConfig(
   user: User,
   state: AppState
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
+  assertApprovedEmailSession(user);
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
   const path = `workspaces/${workspaceId}`;
   const ref = doc(db, 'workspaces', workspaceId);
-  const fields = sanitizeWorkspaceFields(state, user.uid, workspaceId);
+  const fields = sanitizeWorkspaceFields(state, ownerId, workspaceId);
 
   try {
     let exists: boolean;
@@ -865,19 +1117,8 @@ export async function syncWorkspaceConfig(
         updatedAt: serverTimestamp(),
       });
       knownWorkspaceExistsById.add(workspaceId);
-    } else if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
-      // Authorized Tier 2 collaborator updates only Tier-2-allowed central workspace fields (never leaderPins/teamEmails)
-      await updateDoc(ref, {
-        challengeStartDate: fields.challengeStartDate,
-        leaders: fields.leaders,
-        leaderMembers: fields.leaderMembers,
-        completedTrainees: fields.completedTrainees,
-        spreadsheetId: fields.spreadsheetId,
-        spreadsheetTitle: fields.spreadsheetTitle,
-        updatedAt: serverTimestamp(),
-      });
     } else {
-      const { ownerId: _ignoredOwner, ...updatable } = fields;
+      const { ownerId: _o, workspaceId: _w, ...updatable } = fields;
       await updateDoc(ref, {
         ...updatable,
         updatedAt: serverTimestamp(),
@@ -892,11 +1133,9 @@ export async function upsertProspectDoc(
   user: User,
   prospect: Prospect
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
-  const { id, payload } = buildProspectPayload(prospect, user.uid, workspaceId);
+  assertApprovedEmailSession(user);
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
+  const { id, payload } = buildProspectPayload(prospect, ownerId, workspaceId);
   const path = `workspaces/${workspaceId}/prospects/${id}`;
   const ref = doc(db, 'workspaces', workspaceId, 'prospects', id);
   const knownIds = knownProspectIdsByWorkspace.get(workspaceId);
@@ -920,15 +1159,9 @@ export async function upsertProspectDoc(
       });
       knownIds?.add(id);
     } else {
-      const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody = isOwnerOfTarget
-        ? {
-            ...tier2Updatable,
-            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-          }
-        : tier2Updatable;
+      const { id: _i, ownerId: _o, workspaceId: _w, ...updatable } = payload;
       await updateDoc(ref, {
-        ...updateBody,
+        ...updatable,
         updatedAt: serverTimestamp(),
       });
     }
@@ -941,10 +1174,8 @@ export async function batchUpsertProspectDocs(
   user: User,
   prospects: Prospect[]
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
+  assertApprovedEmailSession(user);
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
   const path = `workspaces/${workspaceId}/prospects`;
   const chunkSize = 400;
   const knownIds = knownProspectIdsByWorkspace.get(workspaceId);
@@ -971,7 +1202,7 @@ export async function batchUpsertProspectDocs(
             );
       const batch = writeBatch(db);
       for (const item of existenceChecks) {
-        const { payload } = buildProspectPayload(item.p, user.uid, workspaceId);
+        const { payload } = buildProspectPayload(item.p, ownerId, workspaceId);
         if (!item.exists) {
           batch.set(item.ref, {
             ...payload,
@@ -982,17 +1213,11 @@ export async function batchUpsertProspectDocs(
           const {
             id: _i,
             ownerId: _o,
-            teamEmails: _t,
-            ...tier2Updatable
+            workspaceId: _w,
+            ...updatable
           } = payload;
-          const updateBody = isOwnerOfTarget
-            ? {
-                ...tier2Updatable,
-                ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-              }
-            : tier2Updatable;
           batch.update(item.ref, {
-            ...updateBody,
+            ...updatable,
             updatedAt: serverTimestamp(),
           });
         }
@@ -1013,12 +1238,8 @@ export async function deleteProspectDoc(
   user: User,
   prospectId: string
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
-    throw new Error('ADMIN_DELETE_ONLY');
-  }
+  assertApprovedEmailSession(user);
+  const { workspaceId } = getCachedWorkspaceContext(user);
   const id = toValidDocId(prospectId);
   const path = `workspaces/${workspaceId}/prospects/${id}`;
   try {
@@ -1033,11 +1254,9 @@ export async function upsertDailyLogDoc(
   user: User,
   log: DailyActivityLog
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
-  const { id, payload } = buildDailyLogPayload(log, user.uid, workspaceId);
+  assertApprovedEmailSession(user);
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
+  const { id, payload } = buildDailyLogPayload(log, ownerId, workspaceId);
   const path = `workspaces/${workspaceId}/dailyLogs/${id}`;
   const ref = doc(db, 'workspaces', workspaceId, 'dailyLogs', id);
   const knownIds = knownDailyLogIdsByWorkspace.get(workspaceId);
@@ -1061,15 +1280,9 @@ export async function upsertDailyLogDoc(
       });
       knownIds?.add(id);
     } else {
-      const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody = isOwnerOfTarget
-        ? {
-            ...tier2Updatable,
-            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-          }
-        : tier2Updatable;
+      const { id: _i, ownerId: _o, workspaceId: _w, ...updatable } = payload;
       await updateDoc(ref, {
-        ...updateBody,
+        ...updatable,
         updatedAt: serverTimestamp(),
       });
     }
@@ -1082,12 +1295,8 @@ export async function deleteDailyLogDoc(
   user: User,
   logId: string
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
-    throw new Error('ADMIN_DELETE_ONLY');
-  }
+  assertApprovedEmailSession(user);
+  const { workspaceId } = getCachedWorkspaceContext(user);
   const id = toValidDocId(logId);
   const path = `workspaces/${workspaceId}/dailyLogs/${id}`;
   try {
@@ -1103,29 +1312,31 @@ export async function upsertTrainingDoc(
   traineeName: string,
   rec: TraineeRecord
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
+  assertApprovedEmailSession(user);
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
   const { docId, payload } = buildTrainingPayload(
     traineeName,
     rec,
-    user.uid,
+    ownerId,
     workspaceId
   );
   const path = `workspaces/${workspaceId}/trainingRecords/${docId}`;
   const ref = doc(db, 'workspaces', workspaceId, 'trainingRecords', docId);
   const knownIds = knownTrainingDocIdsByWorkspace.get(workspaceId);
+  const legacyIds = legacyTrainingDocIdsByWorkspace.get(workspaceId);
   const snapshotReady =
     trainingSnapshotReadyByWorkspace.get(workspaceId) === true;
 
   try {
     let exists: boolean;
+    let hasLegacyLogField = false;
     if (snapshotReady && knownIds) {
       exists = knownIds.has(docId);
+      hasLegacyLogField = Boolean(legacyIds?.has(docId));
     } else {
       const snap = await getDoc(ref);
       exists = snap.exists();
+      hasLegacyLogField = exists && 'log' in (snap.data() || {});
     }
 
     if (!exists) {
@@ -1139,19 +1350,15 @@ export async function upsertTrainingDoc(
       const {
         traineeName: _t,
         ownerId: _o,
-        teamEmails: _te,
-        ...tier2Updatable
+        workspaceId: _w,
+        ...updatable
       } = payload;
-      const updateBody = isOwnerOfTarget
-        ? {
-            ...tier2Updatable,
-            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-          }
-        : tier2Updatable;
       await updateDoc(ref, {
-        ...updateBody,
+        ...updatable,
+        ...(hasLegacyLogField ? { log: deleteField() } : {}),
         updatedAt: serverTimestamp(),
       });
+      legacyIds?.delete(docId);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1162,12 +1369,8 @@ export async function deleteTrainingDoc(
   user: User,
   traineeName: string
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
-    throw new Error('ADMIN_DELETE_ONLY');
-  }
+  assertApprovedEmailSession(user);
+  const { workspaceId } = getCachedWorkspaceContext(user);
   const docId = toTraineeDocId(traineeName);
   const path = `workspaces/${workspaceId}/trainingRecords/${docId}`;
   try {
@@ -1184,13 +1387,11 @@ export async function upsertMemberAttendanceDoc(
   user: User,
   record: MemberAttendanceRecord
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
+  assertApprovedEmailSession(user);
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
   const { id, payload } = buildMemberAttendancePayload(
     record,
-    user.uid,
+    ownerId,
     workspaceId
   );
   const path = `workspaces/${workspaceId}/memberAttendance/${id}`;
@@ -1216,15 +1417,9 @@ export async function upsertMemberAttendanceDoc(
       });
       knownIds?.add(id);
     } else {
-      const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody = isOwnerOfTarget
-        ? {
-            ...tier2Updatable,
-            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-          }
-        : tier2Updatable;
+      const { id: _i, ownerId: _o, workspaceId: _w, ...updatable } = payload;
       await updateDoc(ref, {
-        ...updateBody,
+        ...updatable,
         updatedAt: serverTimestamp(),
       });
     }
@@ -1240,15 +1435,9 @@ export async function upsertMemberAttendanceDoc(
         knownIds?.add(id);
         return;
       }
-      const { id: _i, ownerId: _o, teamEmails: _t, ...tier2Updatable } = payload;
-      const updateBody = isOwnerOfTarget
-        ? {
-            ...tier2Updatable,
-            ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-          }
-        : tier2Updatable;
+      const { id: _i, ownerId: _o, workspaceId: _w, ...updatable } = payload;
       await updateDoc(ref, {
-        ...updateBody,
+        ...updatable,
         updatedAt: serverTimestamp(),
       });
       knownIds?.add(id);
@@ -1263,12 +1452,8 @@ export async function deleteMemberAttendanceDoc(
   user: User,
   recordId: string
 ): Promise<void> {
-  assertVerifiedUser(user);
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  if (workspaceId === CENTRAL_WORKSPACE_ID && !isAdmin) {
-    throw new Error('ADMIN_DELETE_ONLY');
-  }
+  assertApprovedEmailSession(user);
+  const { workspaceId } = getCachedWorkspaceContext(user);
   const id = toValidDocId(recordId);
   const path = `workspaces/${workspaceId}/memberAttendance/${id}`;
   try {
@@ -1284,12 +1469,10 @@ export async function batchSaveMemberAttendanceDocs(
   upserts: MemberAttendanceRecord[],
   deleteIds: string[] = []
 ): Promise<void> {
-  assertVerifiedUser(user);
+  assertApprovedEmailSession(user);
   if (upserts.length === 0 && deleteIds.length === 0) return;
 
-  const ctx = getCachedWorkspaceContext(user);
-  const { workspaceId, isAdmin } = ctx;
-  const isOwnerOfTarget = isAdmin || workspaceId !== CENTRAL_WORKSPACE_ID;
+  const { workspaceId, ownerId } = getCachedWorkspaceContext(user);
   const path = `workspaces/${workspaceId}/memberAttendance`;
   const knownIds = knownMemberAttDocIdsByWorkspace.get(workspaceId);
   const snapshotReady =
@@ -1306,7 +1489,7 @@ export async function batchSaveMemberAttendanceDocs(
     for (const record of upserts) {
       const { id, payload } = buildMemberAttendancePayload(
         record,
-        user.uid,
+        ownerId,
         workspaceId
       );
       const ref = doc(db, 'workspaces', workspaceId, 'memberAttendance', id);
@@ -1324,28 +1507,20 @@ export async function batchSaveMemberAttendanceDocs(
         const {
           id: _i,
           ownerId: _o,
-          teamEmails: _t,
-          ...tier2Updatable
+          workspaceId: _w,
+          ...updatable
         } = payload;
-        const updateBody = isOwnerOfTarget
-          ? {
-              ...tier2Updatable,
-              ...(payload.teamEmails ? { teamEmails: payload.teamEmails } : {}),
-            }
-          : tier2Updatable;
-        ops.push({ kind: 'update', id, ref, updateBody });
+        ops.push({ kind: 'update', id, ref, updateBody: updatable });
       }
     }
 
-    if (isOwnerOfTarget) {
-      for (const rawId of deleteIds) {
-        const id = toValidDocId(rawId);
-        if (snapshotReady && knownIds && !knownIds.has(id)) {
-          continue;
-        }
-        const ref = doc(db, 'workspaces', workspaceId, 'memberAttendance', id);
-        ops.push({ kind: 'delete', id, ref });
+    for (const rawId of deleteIds) {
+      const id = toValidDocId(rawId);
+      if (snapshotReady && knownIds && !knownIds.has(id)) {
+        continue;
       }
+      const ref = doc(db, 'workspaces', workspaceId, 'memberAttendance', id);
+      ops.push({ kind: 'delete', id, ref });
     }
 
     const chunkSize = 400;
@@ -1385,163 +1560,483 @@ export async function batchSaveMemberAttendanceDocs(
   }
 }
 
-export function subscribeToAuthorizedMembers(
+export function subscribeToParentSubMasters(
   user: User,
-  onUpdate: (members: AuthorizedMemberEntry[]) => void,
-  onError?: (err: Error) => void
+  onUpdate: (items: SubMasterAccount[]) => void,
+  onSyncError?: (err: Error) => void
 ): Unsubscribe {
-  if (!isBootstrappedAdminUser(user)) {
-    onUpdate([]);
-    return () => {};
-  }
-  const path = `workspaces/${CENTRAL_WORKSPACE_ID}/authorizedMembers`;
+  assertApprovedEmailSession(user);
+  const uid = toValidDocId(user.uid);
+  const path = 'subMasterAccounts';
+  const q = query(
+    collection(db, 'subMasterAccounts'),
+    where('parentOwnerId', '==', uid),
+    limit(100)
+  );
+
   return onSnapshot(
-    collection(db, 'workspaces', CENTRAL_WORKSPACE_ID, 'authorizedMembers'),
-    (snap) => {
-      const list: AuthorizedMemberEntry[] = snap.docs.map((d) => {
+    q,
+    (snapshot) => {
+      const items: SubMasterAccount[] = snapshot.docs.map((d) => {
         const data = d.data();
+        const createdAtRaw = data.createdAt;
+        const createdAtMs =
+          createdAtRaw &&
+          typeof createdAtRaw === 'object' &&
+          'toMillis' in createdAtRaw &&
+          typeof (createdAtRaw as { toMillis?: unknown }).toMillis === 'function'
+            ? (createdAtRaw as { toMillis: () => number }).toMillis()
+            : undefined;
         return {
-          key: d.id,
-          email: String(data.email || ''),
-          label: String(data.label || ''),
+          id: String(data.id || d.id),
+          parentOwnerId: String(data.parentOwnerId || uid),
+          parentWorkspaceId: String(data.parentWorkspaceId || uid),
+          name: String(data.name || ''),
+          designatedEmail: String(data.designatedEmail || ''),
+          childPin: String(data.childPin || ''),
+          status: data.status === 'revoked' ? 'revoked' : 'active',
+          createdAtMs,
         };
       });
-      onUpdate(list);
+      items.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+      onUpdate(items);
     },
     (error) => {
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (err) {
-        onError?.(err instanceof Error ? err : new Error(String(err)));
+        onSyncError?.(err instanceof Error ? err : new Error(String(err)));
       }
     }
   );
 }
 
-async function propagateTeamEmailsAcrossCentralWorkspace(
-  teamEmails: string[]
-): Promise<void> {
-  activeTeamEmailsByWorkspace.set(CENTRAL_WORKSPACE_ID, teamEmails);
+export async function createSubMasterAccountDoc(
+  user: User,
+  parentState: AppState,
+  input: { name: string; designatedEmail?: string; childPin: string }
+): Promise<SubMasterAccount> {
+  assertApprovedEmailSession(user);
+  const uid = toValidDocId(user.uid);
+  const cleanName = clamp(input.name.trim(), 100);
+  const cleanPin = clamp(input.childPin.trim(), 20);
+  const cleanEmail = clamp((input.designatedEmail || '').trim().toLowerCase(), 200);
 
-  const wsRef = doc(db, 'workspaces', CENTRAL_WORKSPACE_ID);
-  try {
-    await updateDoc(wsRef, {
-      teamEmails,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      OperationType.UPDATE,
-      `workspaces/${CENTRAL_WORKSPACE_ID}`
+  if (!cleanName) {
+    throw new Error('Child Master name is required.');
+  }
+  if (cleanPin.length < 4) {
+    throw new Error('Child Master PIN must be at least 4 characters.');
+  }
+  if (cleanEmail && cleanEmail === (user.email || '').trim().toLowerCase()) {
+    throw new Error(
+      'Designated Child Google Email must differ from the Parent Admin email.'
     );
   }
 
-  for (const sub of [
-    'prospects',
-    'dailyLogs',
-    'trainingRecords',
-    'memberAttendance',
-  ] as const) {
-    const subPath = `workspaces/${CENTRAL_WORKSPACE_ID}/${sub}`;
-    try {
-      const snap = await getDocs(
-        collection(db, 'workspaces', CENTRAL_WORKSPACE_ID, sub)
-      );
-      for (let i = 0; i < snap.docs.length; i += 400) {
-        const slice = snap.docs.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const d of slice) {
-          batch.update(d.ref, {
-            teamEmails,
+  // Ensure the parent root workspace exists before writing subMasterAccounts (required by Firestore rules)
+  await ensureWorkspaceAndSeedIfNeeded(user, parentState, {
+    workspaceId: uid,
+    ownerId: uid,
+    role: 'parent',
+  });
+
+  const childId = toValidDocId(
+    `sub_${Date.now().toString(36)}_${shortHashId(cleanName + Math.random())}`
+  );
+  const path = `subMasterAccounts/${childId}`;
+
+  try {
+    await setDoc(doc(db, 'subMasterAccounts', childId), {
+      id: childId,
+      parentOwnerId: uid,
+      parentWorkspaceId: uid,
+      name: cleanName,
+      designatedEmail: cleanEmail,
+      childPin: cleanPin,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (cleanEmail) {
+      const emailKey = toEmailApprovalDocId(cleanEmail);
+      try {
+        const approvalSnap = await getDoc(doc(db, 'emailApprovals', emailKey));
+        if (approvalSnap.exists() && approvalSnap.data()?.masterWorkspaceId) {
+          await updateDoc(doc(db, 'emailApprovals', emailKey), {
+            masterWorkspaceId: '',
             updatedAt: serverTimestamp(),
           });
         }
-        await batch.commit();
+      } catch {
+        // Non-blocking isolation sync for existing approval doc
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, subPath);
     }
+    return {
+      id: childId,
+      parentOwnerId: uid,
+      parentWorkspaceId: uid,
+      name: cleanName,
+      designatedEmail: cleanEmail,
+      childPin: cleanPin,
+      status: 'active',
+      createdAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
-export async function authorizeTeamMember(
-  adminUser: User,
-  rawEmail: string,
-  rawLabel?: string
-): Promise<string[]> {
-  if (!isBootstrappedAdminUser(adminUser)) {
-    throw new Error('Only the central Master Admin can authorize team emails.');
+export async function updateSubMasterAccountStatusDoc(
+  user: User,
+  current: SubMasterAccount,
+  status: SubMasterStatus
+): Promise<void> {
+  assertApprovedEmailSession(user);
+  const childId = toValidDocId(current.id);
+  const path = `subMasterAccounts/${childId}`;
+  try {
+    await updateDoc(doc(db, 'subMasterAccounts', childId), {
+      name: clamp(current.name, 100),
+      childPin: clamp(current.childPin, 20),
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
-  const cleanEmail = rawEmail.trim().toLowerCase();
-  if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 150) {
-    throw new Error('Please enter a valid Gmail / email address.');
+}
+
+export async function deleteSubMasterAccountDoc(
+  user: User,
+  childId: string
+): Promise<void> {
+  assertApprovedEmailSession(user);
+  const cleanId = toValidDocId(childId);
+  const path = `subMasterAccounts/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'subMasterAccounts', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
-  const key = emailToDocKey(cleanEmail);
-  const label = clamp(rawLabel?.trim() || cleanEmail.split('@')[0], 100);
-  const memberPath = `workspaces/${CENTRAL_WORKSPACE_ID}/authorizedMembers/${key}`;
-  const ref = doc(
-    db,
-    'workspaces',
-    CENTRAL_WORKSPACE_ID,
-    'authorizedMembers',
-    key
+}
+
+function parseEmailApprovalDoc(
+  id: string,
+  data: Record<string, unknown>
+): EmailApprovalRecord {
+  const statusRaw = String(data.status || 'pending');
+  const status: EmailApprovalStatus =
+    statusRaw === 'approved'
+      ? 'approved'
+      : statusRaw === 'rejected'
+        ? 'rejected'
+        : 'pending';
+  const toMillisVal = (raw: unknown): number | undefined => {
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      'toMillis' in raw &&
+      typeof (raw as { toMillis?: unknown }).toMillis === 'function'
+    ) {
+      return (raw as { toMillis: () => number }).toMillis();
+    }
+    return undefined;
+  };
+  return {
+    emailKey: String(data.emailKey || id),
+    email: String(data.email || '').trim().toLowerCase(),
+    requesterUid: String(data.requesterUid || ''),
+    displayName: String(data.displayName || ''),
+    status,
+    reviewedByEmail: String(data.reviewedByEmail || ''),
+    reviewNote: String(data.reviewNote || ''),
+    requestedAtLabel: String(data.requestedAtLabel || ''),
+    reviewedAtLabel: String(data.reviewedAtLabel || ''),
+    masterWorkspaceId: String(data.masterWorkspaceId || ''),
+    createdAtMs: toMillisVal(data.createdAt),
+    updatedAtMs: toMillisVal(data.updatedAt),
+  };
+}
+
+export async function ensureAndFetchOwnEmailApproval(
+  user: User
+): Promise<EmailApprovalRecord> {
+  assertVerifiedUser(user);
+  const emailLower = (user.email || '').trim().toLowerCase();
+  const emailKey = toEmailApprovalDocId(emailLower);
+
+  if (isMasterAdminEmail(emailLower)) {
+    setApprovedEmailSession(user, true);
+    return {
+      emailKey,
+      email: emailLower,
+      requesterUid: toValidDocId(user.uid),
+      displayName: clamp(user.displayName || 'Master Leader', 120),
+      status: 'approved',
+      reviewedByEmail: MASTER_ADMIN_EMAIL,
+      reviewNote: 'Master Leader Account',
+      requestedAtLabel: formatLocalDateTime(),
+      reviewedAtLabel: formatLocalDateTime(),
+      masterWorkspaceId: toValidDocId(user.uid),
+    };
+  }
+
+  const path = `emailApprovals/${emailKey}`;
+  const ref = doc(db, 'emailApprovals', emailKey);
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(ref);
+  } catch (error) {
+    setApprovedEmailSession(user, false);
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (existingSnap.exists()) {
+    const rec = parseEmailApprovalDoc(
+      existingSnap.id,
+      existingSnap.data() as Record<string, unknown>
+    );
+    setApprovedEmailSession(user, rec.status === 'approved');
+    return rec;
+  }
+
+  const requestedAtLabel = formatLocalDateTime();
+  const uid = toValidDocId(user.uid);
+  const displayName = clamp(user.displayName || '', 120);
+  try {
+    await setDoc(ref, {
+      emailKey,
+      email: emailLower,
+      requesterUid: uid,
+      displayName,
+      status: 'pending',
+      reviewedByEmail: '',
+      reviewNote: '',
+      requestedAtLabel,
+      reviewedAtLabel: '',
+      masterWorkspaceId: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    setApprovedEmailSession(user, false);
+    return {
+      emailKey,
+      email: emailLower,
+      requesterUid: uid,
+      displayName,
+      status: 'pending',
+      reviewedByEmail: '',
+      reviewNote: '',
+      requestedAtLabel,
+      reviewedAtLabel: '',
+      masterWorkspaceId: '',
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    // Handle concurrent creation race (for example, auth listener + sign-in popup racing)
+    try {
+      const retrySnap = await getDoc(ref);
+      if (retrySnap.exists()) {
+        const rec = parseEmailApprovalDoc(
+          retrySnap.id,
+          retrySnap.data() as Record<string, unknown>
+        );
+        setApprovedEmailSession(user, rec.status === 'approved');
+        return rec;
+      }
+    } catch {
+      // Fall through to structured error reporting below
+    }
+    setApprovedEmailSession(user, false);
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeToOwnEmailApproval(
+  user: User,
+  onUpdate: (record: EmailApprovalRecord | null) => void,
+  onSyncError?: (err: Error) => void
+): Unsubscribe {
+  assertVerifiedUser(user);
+  const emailLower = (user.email || '').trim().toLowerCase();
+  const emailKey = toEmailApprovalDocId(emailLower);
+  const path = `emailApprovals/${emailKey}`;
+
+  if (isMasterAdminEmail(emailLower)) {
+    setApprovedEmailSession(user, true);
+    return () => {};
+  }
+
+  return onSnapshot(
+    doc(db, 'emailApprovals', emailKey),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        setApprovedEmailSession(user, false);
+        onUpdate(null);
+        return;
+      }
+      const rec = parseEmailApprovalDoc(
+        snapshot.id,
+        snapshot.data() as Record<string, unknown>
+      );
+      setApprovedEmailSession(user, rec.status === 'approved');
+      onUpdate(rec);
+    },
+    (error) => {
+      setApprovedEmailSession(user, false);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (err) {
+        onSyncError?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   );
+}
+
+export function subscribeToAllEmailApprovals(
+  adminUser: User,
+  onUpdate: (records: EmailApprovalRecord[]) => void,
+  onSyncError?: (err: Error) => void
+): Unsubscribe {
+  assertVerifiedUser(adminUser);
+  if (!isMasterAdminEmail(adminUser.email)) {
+    throw new Error('Only Master Leader can list pending email approvals.');
+  }
+
+  const path = 'emailApprovals';
+  const q = query(collection(db, 'emailApprovals'), limit(300));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) =>
+        parseEmailApprovalDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      const priority: Record<EmailApprovalStatus, number> = {
+        pending: 0,
+        approved: 1,
+        rejected: 2,
+      };
+      items.sort((a, b) => {
+        const pCmp = priority[a.status] - priority[b.status];
+        if (pCmp !== 0) return pCmp;
+        return (
+          (b.updatedAtMs ?? b.createdAtMs ?? 0) -
+          (a.updatedAtMs ?? a.createdAtMs ?? 0)
+        );
+      });
+      onUpdate(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (err) {
+        onSyncError?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  );
+}
+
+export async function reviewEmailApprovalDoc(
+  adminUser: User,
+  input: {
+    email: string;
+    requesterUid?: string;
+    displayName?: string;
+    status: 'approved' | 'rejected';
+    reviewNote?: string;
+    masterWorkspaceId?: string;
+  }
+): Promise<void> {
+  assertVerifiedUser(adminUser);
+  if (!isMasterAdminEmail(adminUser.email)) {
+    throw new Error('Only Master Leader can approve or reject emails.');
+  }
+
+  const cleanEmail = clamp(input.email.trim().toLowerCase(), 128);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+
+  const emailKey = toEmailApprovalDocId(cleanEmail);
+  const path = `emailApprovals/${emailKey}`;
+  const ref = doc(db, 'emailApprovals', emailKey);
+  const reviewedAtLabel = formatLocalDateTime();
+  const cleanNote = clamp((input.reviewNote || '').trim(), 300);
+  const resolvedMasterWsId =
+    input.status === 'approved'
+      ? input.masterWorkspaceId === ''
+        ? ''
+        : toValidDocId(input.masterWorkspaceId || adminUser.uid)
+      : '';
 
   try {
     const existingSnap = await getDoc(ref);
-    if (!existingSnap.exists()) {
-      await setDoc(ref, {
-        email: cleanEmail,
-        label,
-        addedByUid: toValidDocId(adminUser.uid),
-        createdAt: serverTimestamp(),
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      const updatePayload: Record<string, unknown> = {
+        status: input.status,
+        reviewedByEmail: MASTER_ADMIN_EMAIL,
+        reviewNote: cleanNote,
+        reviewedAtLabel,
+        masterWorkspaceId: resolvedMasterWsId,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (typeof existingData.emailKey !== 'string' || !existingData.emailKey) {
+        updatePayload.emailKey = emailKey;
+      }
+      if (typeof existingData.requesterUid !== 'string') {
+        updatePayload.requesterUid = input.requesterUid
+          ? toValidDocId(input.requesterUid)
+          : '';
+      }
+      if (typeof existingData.displayName !== 'string') {
+        updatePayload.displayName = clamp(input.displayName || '', 120);
+      }
+      if (typeof existingData.requestedAtLabel !== 'string') {
+        updatePayload.requestedAtLabel = reviewedAtLabel;
+      }
+      if (!existingData.createdAt) {
+        updatePayload.createdAt = serverTimestamp();
+      }
+      await updateDoc(ref, updatePayload);
     } else {
-      await updateDoc(ref, {
-        label,
+      const reqUid = input.requesterUid ? toValidDocId(input.requesterUid) : '';
+      await setDoc(ref, {
+        emailKey,
+        email: cleanEmail,
+        requesterUid: reqUid,
+        displayName: clamp(input.displayName || '', 120),
+        status: input.status,
+        reviewedByEmail: MASTER_ADMIN_EMAIL,
+        reviewNote: cleanNote,
+        requestedAtLabel: reviewedAtLabel,
+        reviewedAtLabel,
+        masterWorkspaceId: resolvedMasterWsId,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, memberPath);
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
-
-  const allSnap = await getDocs(
-    collection(db, 'workspaces', CENTRAL_WORKSPACE_ID, 'authorizedMembers')
-  );
-  const teamEmails = sanitizeTeamEmails(
-    allSnap.docs.map((d) => String(d.data()?.email || ''))
-  );
-  await propagateTeamEmailsAcrossCentralWorkspace(teamEmails);
-  return teamEmails;
 }
 
-export async function revokeTeamMember(
+export async function deleteEmailApprovalDoc(
   adminUser: User,
-  rawEmail: string
-): Promise<string[]> {
-  if (!isBootstrappedAdminUser(adminUser)) {
-    throw new Error('Only the central Master Admin can revoke team emails.');
+  emailKey: string
+): Promise<void> {
+  assertVerifiedUser(adminUser);
+  if (!isMasterAdminEmail(adminUser.email)) {
+    throw new Error('Only Master Leader can remove email approval records.');
   }
-  const cleanEmail = rawEmail.trim().toLowerCase();
-  const key = emailToDocKey(cleanEmail);
-  const memberPath = `workspaces/${CENTRAL_WORKSPACE_ID}/authorizedMembers/${key}`;
+  const cleanKey = toValidDocId(emailKey);
+  const path = `emailApprovals/${cleanKey}`;
   try {
-    await deleteDoc(
-      doc(db, 'workspaces', CENTRAL_WORKSPACE_ID, 'authorizedMembers', key)
-    );
+    await deleteDoc(doc(db, 'emailApprovals', cleanKey));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, memberPath);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
-
-  const allSnap = await getDocs(
-    collection(db, 'workspaces', CENTRAL_WORKSPACE_ID, 'authorizedMembers')
-  );
-  const teamEmails = sanitizeTeamEmails(
-    allSnap.docs.map((d) => String(d.data()?.email || ''))
-  );
-  await propagateTeamEmailsAcrossCentralWorkspace(teamEmails);
-  return teamEmails;
 }

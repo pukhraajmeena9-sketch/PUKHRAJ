@@ -5,9 +5,11 @@ import {
   ConfirmDialogState,
   DailyActivityLog,
   FunnelStage,
+  Lang,
   MemberAttendanceRecord,
   PageKey,
   Prospect,
+  SubMasterAccount,
   TraineeRecord,
   TrainingSubtab,
   Zone,
@@ -16,16 +18,19 @@ import {
   DEFAULT_LEADERS,
   DEFAULT_LEADER_PIN,
   MASTER_PIN,
-  STORAGE_KEY,
+  createEmptyTraineeRecord,
   createSeedProspects,
   createSeedTrainingRecords,
   formatLocalDateTime,
+  formatLocalDateTimeWithSeconds,
   getLocalDateKey,
+  getScopedStorageKey,
+  getTrainerModuleTitle,
+  isHistoricalTrainingModule,
+  normalizeTraineeRecord,
+  stripUnusedLegacySeedLeaders,
 } from './data/constants';
-import {
-  CENTRAL_WORKSPACE_ID,
-  toMemberAttendanceDocId,
-} from './services/firestoreSync';
+import { toMemberAttendanceDocId } from './services/firestoreSync';
 import { useToast } from './hooks/useToast';
 import { useWorkspaceSync } from './hooks/useWorkspaceSync';
 import { HomePage } from './components/HomePage';
@@ -40,25 +45,30 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 
-function createInitialState(): AppState {
+function loadWorkspaceState(
+  workspaceId: string | null,
+  preferredLang: Lang = 'hi'
+): AppState {
+  const defaultChallengeStartDate = (() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 2);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+
   const defaultState: AppState = {
-    lang: 'hi',
+    lang: preferredLang,
     isMasterAuthenticated: false,
     isLeaderAuthenticated: false,
     leaderPins: {},
-    activeLeader: 'PUKHRAJ',
-    activeMember: 'PUKHRAJ',
+    activeLeader: '',
+    activeMember: '',
     leaderMembers: {},
-    activeTrainee: 'Neha Gupta',
+    activeTrainee: '',
     trainingSubtab: 'log',
     stageFilter: 'Name List',
-    challengeStartDate: (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 2);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    })(),
+    challengeStartDate: defaultChallengeStartDate,
     leaders: [...DEFAULT_LEADERS],
-    prospects: createSeedProspects(),
+    prospects: workspaceId ? [] : createSeedProspects(),
     dailyLogs: [],
     memberAttendance: [],
     trainingRecords: createSeedTrainingRecords(),
@@ -68,10 +78,10 @@ function createInitialState(): AppState {
   };
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedStorageKey(workspaceId));
     if (!raw) return defaultState;
     const parsed = JSON.parse(raw) as Partial<AppState>;
-    return {
+    const merged: AppState = {
       ...defaultState,
       ...parsed,
       isLeaderAuthenticated: Boolean(parsed.isLeaderAuthenticated),
@@ -87,10 +97,9 @@ function createInitialState(): AppState {
         parsed.challengeStartDate && parsed.challengeStartDate !== getLocalDateKey()
           ? parsed.challengeStartDate
           : defaultState.challengeStartDate,
-      leaders:
-        Array.isArray(parsed.leaders) && parsed.leaders.length > 0
-          ? parsed.leaders
-          : defaultState.leaders,
+      leaders: Array.isArray(parsed.leaders)
+        ? parsed.leaders
+        : defaultState.leaders,
       prospects: Array.isArray(parsed.prospects)
         ? parsed.prospects.map((p) => ({
             ...p,
@@ -103,16 +112,22 @@ function createInitialState(): AppState {
         : [],
       trainingRecords:
         parsed.trainingRecords && typeof parsed.trainingRecords === 'object'
-          ? parsed.trainingRecords
+          ? Object.fromEntries(
+              Object.entries(parsed.trainingRecords).map(([k, v]) => [
+                k,
+                normalizeTraineeRecord(v),
+              ])
+            )
           : defaultState.trainingRecords,
     };
+    return stripUnusedLegacySeedLeaders(merged).cleaned;
   } catch {
     return defaultState;
   }
 }
 
 export default function App() {
-  const [state, setState] = useState<AppState>(createInitialState);
+  const [state, setState] = useState<AppState>(() => loadWorkspaceState(null));
   const [currentPage, setCurrentPage] = useState<PageKey>('home');
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [isDriveOpen, setIsDriveOpen] = useState<boolean>(false);
@@ -128,32 +143,56 @@ export default function App() {
     onConfirm: () => {},
   });
 
+  const activeScopeRef = useRef<string | null>(null);
   const stateRef = useRef<AppState>(state);
   stateRef.current = state;
 
   const { toastMsg, showToast } = useToast(state.lang);
 
+  const handleWorkspaceScopeChange = useCallback(
+    (nextWorkspaceId: string | null) => {
+      if (activeScopeRef.current === nextWorkspaceId) return;
+      activeScopeRef.current = nextWorkspaceId;
+      const nextState = loadWorkspaceState(nextWorkspaceId, stateRef.current.lang);
+      stateRef.current = nextState;
+      setState(nextState);
+      setCurrentPage('home');
+    },
+    []
+  );
+
   const {
     user,
     workspaceCtx,
-    isWorkspaceAdmin,
+    emailApprovalStatus,
+    emailApprovals,
+    isMasterEmailAdmin,
+    isEmailApproved,
+    subMasters,
+    activeChildMaster,
+    isChildMasterMode,
     canUseDriveAndSheets,
     syncStatus,
     isLoggingIn,
     isSheetSyncing,
     firestoreQuotaExceeded,
     setFirestoreQuotaExceeded,
-    authorizedMembers,
     handleFirebaseSignIn,
     handleGoogleLogin,
     handleGoogleLogout,
     handleAuthError,
+    approveEmailAddress,
+    rejectEmailAddress,
+    deleteEmailApproval,
+    registerChildMaster,
+    toggleChildMasterStatus,
+    removeChildMaster,
+    switchToChildWorkspace,
+    exitChildWorkspace,
     handleCreateNewSheet,
     handleConnectExistingSheet,
     handlePullFromSheet,
     handleSyncToSheet,
-    handleAuthorizeTeamMember,
-    handleRevokeTeamMember,
     syncWorkspaceConfigNow,
     scheduleProspectSync,
     syncBatchProspectsNow,
@@ -168,20 +207,23 @@ export default function App() {
     state,
     setState,
     stateRef,
+    onWorkspaceScopeChange: handleWorkspaceScopeChange,
     showToast,
     setConfirmDialog,
   });
 
-  const canDeleteCentralRecords = Boolean(
-    !workspaceCtx ||
-      workspaceCtx.workspaceId !== CENTRAL_WORKSPACE_ID ||
-      isWorkspaceAdmin
+  const pendingApprovalCount = useMemo(
+    () => emailApprovals.filter((r) => r.status === 'pending').length,
+    [emailApprovals]
   );
 
-  // Persist app state locally (OAuth tokens are never stored in state or localStorage)
+  // Persist app state locally scoped per workspaceId (OAuth tokens are never stored in state or localStorage)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(
+        getScopedStorageKey(activeScopeRef.current),
+        JSON.stringify(state)
+      );
     } catch {
       // Ignore storage quota issues
     }
@@ -214,25 +256,160 @@ export default function App() {
         setCurrentPage('home');
         return;
       }
+      if (page === 'leader' && (!latest.activeLeader || latest.leaders.length === 0)) {
+        showToast(
+          'कृपया पहले Master Dashboard से लीडर जोड़ें',
+          'Please add a leader from Master Dashboard first'
+        );
+        setCurrentPage(latest.isMasterAuthenticated ? 'master' : 'home');
+        return;
+      }
       setCurrentPage(page);
     },
     [showToast]
   );
 
   const handleMasterLogin = useCallback(
-    (pin: string) => {
-      if (pin.trim() === MASTER_PIN) {
+    async (pin: string, selectedChildMasterId?: string) => {
+      const trimmedPin = pin.trim();
+      if (activeChildMaster?.isEmailIsolated) {
+        if (trimmedPin === activeChildMaster.childPin) {
+          setState((prev) => ({ ...prev, isMasterAuthenticated: true }));
+          setCurrentPage('master');
+          showToast(
+            `Child Master "${activeChildMaster.name}" पोर्टल खुल गया है`,
+            `Child Master Portal Unlocked (${activeChildMaster.name})`
+          );
+        } else {
+          showToast(
+            'गलत Child Master PIN! कृपया सही PIN दर्ज करें',
+            'Incorrect Child Master PIN! Please enter valid PIN'
+          );
+        }
+        return;
+      }
+
+      if (selectedChildMasterId) {
+        const targetSub = subMasters.find(
+          (s) =>
+            s.id === selectedChildMasterId &&
+            s.status === 'active' &&
+            !s.designatedEmail
+        );
+        if (!targetSub) {
+          showToast(
+            'चयनित Child Master उपलब्ध नहीं है',
+            'Selected Child Master account is unavailable'
+          );
+          return;
+        }
+        if (trimmedPin !== targetSub.childPin) {
+          showToast(
+            'गलत Child Master PIN! कृपया सही PIN दर्ज करें',
+            'Incorrect Child Master PIN! Please enter valid PIN'
+          );
+          return;
+        }
+        if (activeScopeRef.current !== targetSub.id) {
+          const switched = await switchToChildWorkspace(targetSub);
+          if (!switched) return;
+        }
         setState((prev) => ({ ...prev, isMasterAuthenticated: true }));
         setCurrentPage('master');
-        showToast('Master Dashboard खुल गया है', 'Master Dashboard Unlocked');
-      } else {
+        showToast(
+          `Child Master "${targetSub.name}" पोर्टल खुल गया है`,
+          `Child Master Portal Unlocked (${targetSub.name})`
+        );
+        return;
+      }
+
+      if (trimmedPin !== MASTER_PIN) {
         showToast(
           'गलत Master PIN! कृपया सही PIN दर्ज करें',
           'Incorrect Master PIN! Please enter valid PIN'
         );
+        return;
       }
+
+      if (isChildMasterMode && !activeChildMaster?.isEmailIsolated) {
+        await exitChildWorkspace();
+      }
+      setState((prev) => ({ ...prev, isMasterAuthenticated: true }));
+      setCurrentPage('master');
+      showToast('Master Dashboard खुल गया है', 'Master Dashboard Unlocked');
     },
-    [showToast]
+    [
+      activeChildMaster,
+      subMasters,
+      isChildMasterMode,
+      switchToChildWorkspace,
+      exitChildWorkspace,
+      showToast,
+    ]
+  );
+
+  const handleOpenChildWorkspaceFromMaster = useCallback(
+    async (child: SubMasterAccount) => {
+      const switched = await switchToChildWorkspace(child);
+      if (!switched) return;
+      setState((prev) => ({ ...prev, isMasterAuthenticated: true }));
+      setCurrentPage('master');
+      showToast(
+        `Child Workspace सक्रिय: ${child.name}`,
+        `Switched to isolated Child Workspace: ${child.name}`
+      );
+    },
+    [switchToChildWorkspace, showToast]
+  );
+
+  const handleExitChildMaster = useCallback(async () => {
+    if (activeChildMaster?.isEmailIsolated) {
+      setState((prev) => ({
+        ...prev,
+        isMasterAuthenticated: false,
+        isLeaderAuthenticated: false,
+      }));
+      setCurrentPage('home');
+      return;
+    }
+    await exitChildWorkspace();
+    setState((prev) => ({
+      ...prev,
+      isMasterAuthenticated: false,
+      isLeaderAuthenticated: false,
+    }));
+    setCurrentPage('home');
+    showToast(
+      'Parent Master स्पेस पर वापस आ गए',
+      'Returned to Parent Master workspace'
+    );
+  }, [activeChildMaster, exitChildWorkspace, showToast]);
+
+  const handleLockMaster = useCallback(() => {
+    setState((prev) => ({ ...prev, isMasterAuthenticated: false }));
+    setCurrentPage('home');
+    showToast('Master Portal लॉक हो गया', 'Master Portal Locked');
+  }, [showToast]);
+
+  const handleDeleteChildMasterWithConfirm = useCallback(
+    (childId: string) => {
+      const target = subMasters.find((s) => s.id === childId);
+      if (!target) return;
+      const isHi = stateRef.current.lang === 'hi';
+      setConfirmDialog({
+        isOpen: true,
+        title: isHi ? 'Child Master हटाएं?' : 'Remove Child Master?',
+        description: isHi
+          ? `क्या आप "${target.name}" का Child Master रजिस्ट्रेशन हटाना चाहते हैं? इससे वे इस अकाउंट को एक्सेस नहीं कर पाएंगे।`
+          : `Remove Child Master registration for "${target.name}"? This immediately revokes their registry access.`,
+        confirmLabel: isHi ? 'हाँ, हटाएं' : 'Yes, Remove',
+        cancelLabel: isHi ? 'रद्द करें' : 'Cancel',
+        onConfirm: () => {
+          void removeChildMaster(childId);
+        },
+      });
+    },
+    [subMasters, removeChildMaster]
   );
 
   const handleAddLeader = useCallback(
@@ -262,6 +439,7 @@ export default function App() {
         leaders: [...latest.leaders, cleanName],
         leaderPins: { ...latest.leaderPins, [cleanName]: cleanPin },
         activeLeader: cleanName,
+        activeMember: cleanName,
       };
       setState(nextState);
       void syncWorkspaceConfigNow(nextState);
@@ -283,25 +461,30 @@ export default function App() {
         );
         return;
       }
-      if (latest.leaders.length <= 1) {
-        showToast(
-          'कम से कम एक लीडर होना आवश्यक है',
-          'At least one leader is required'
-        );
-        return;
-      }
       const nextLeaders = latest.leaders.filter((l) => l !== leaderName);
       const nextPins = { ...latest.leaderPins };
       delete nextPins[leaderName];
+      const nextLeaderMembers = { ...(latest.leaderMembers || {}) };
+      delete nextLeaderMembers[leaderName];
       const nextActive =
         latest.activeLeader === leaderName
-          ? nextLeaders[0] || 'PUKHRAJ'
+          ? nextLeaders[0] || ''
           : latest.activeLeader;
+      const nextActiveMembers = nextActive
+        ? nextLeaderMembers[nextActive] || [nextActive]
+        : [];
+      const nextActiveMember =
+        nextActive && nextActiveMembers.includes(latest.activeMember || '')
+          ? latest.activeMember
+          : nextActiveMembers[0] || '';
       const nextState: AppState = {
         ...latest,
         leaders: nextLeaders,
         leaderPins: nextPins,
+        leaderMembers: nextLeaderMembers,
         activeLeader: nextActive,
+        activeMember: nextActiveMember,
+        isLeaderAuthenticated: nextLeaders.length > 0 ? latest.isLeaderAuthenticated : false,
       };
       setState(nextState);
       void syncWorkspaceConfigNow(nextState);
@@ -313,8 +496,48 @@ export default function App() {
     [showToast, syncWorkspaceConfigNow]
   );
 
+  const handleClearAllLeaders = useCallback(() => {
+    const latest = stateRef.current;
+    if (!latest.isMasterAuthenticated) {
+      showToast(
+        'केवल Master Admin ही लीडर हटा सकते हैं',
+        'Only Master Admin can clear leaders'
+      );
+      return;
+    }
+    const isHi = latest.lang === 'hi';
+    setConfirmDialog({
+      isOpen: true,
+      title: isHi ? 'सभी लीडर नाम हटाएं?' : 'Clear All Leader Names?',
+      description: isHi
+        ? 'यह लीडर सूची, लीडर PIN और टीम सदस्य सूची को साफ़ कर देगा। बाद में आप ऊपर से नए लीडर जोड़ सकते हैं।'
+        : 'This will clear all leader names, leader PINs, and team member lists. You can add new leaders anytime.',
+      confirmLabel: isHi ? 'हाँ, सभी हटाएं' : 'Yes, Clear All',
+      cancelLabel: isHi ? 'रद्द करें' : 'Cancel',
+      onConfirm: () => {
+        const cur = stateRef.current;
+        const nextState: AppState = {
+          ...cur,
+          leaders: [],
+          leaderPins: {},
+          leaderMembers: {},
+          activeLeader: '',
+          activeMember: '',
+          isLeaderAuthenticated: false,
+        };
+        setState(nextState);
+        void syncWorkspaceConfigNow(nextState);
+        showToast(
+          'सभी लीडर नाम साफ़ कर दिए गए',
+          'All leader names cleared'
+        );
+      },
+    });
+  }, [showToast, syncWorkspaceConfigNow]);
+
   const handleLeaderLogin = useCallback(
     (leader: string, pin: string) => {
+      if (!leader.trim()) return;
       const trimmed = pin.trim();
       const expectedPin =
         stateRef.current.leaderPins[leader] || DEFAULT_LEADER_PIN;
@@ -361,10 +584,12 @@ export default function App() {
 
   const activeLeaderMembers = useMemo(
     () =>
-      state.leaderMembers?.[state.activeLeader] &&
-      state.leaderMembers[state.activeLeader].length > 0
-        ? state.leaderMembers[state.activeLeader]
-        : [state.activeLeader],
+      state.activeLeader
+        ? state.leaderMembers?.[state.activeLeader] &&
+          state.leaderMembers[state.activeLeader].length > 0
+          ? state.leaderMembers[state.activeLeader]
+          : [state.activeLeader]
+        : [],
     [state.leaderMembers, state.activeLeader]
   );
 
@@ -372,7 +597,7 @@ export default function App() {
     () =>
       state.activeMember && activeLeaderMembers.includes(state.activeMember)
         ? state.activeMember
-        : activeLeaderMembers[0],
+        : activeLeaderMembers[0] || '',
     [state.activeMember, activeLeaderMembers]
   );
 
@@ -383,8 +608,8 @@ export default function App() {
   const handleAddTeamMember = useCallback(
     (memberName: string) => {
       const clean = memberName.trim();
-      if (!clean) return;
       const latest = stateRef.current;
+      if (!clean || !latest.activeLeader) return;
       const existingList =
         latest.leaderMembers?.[latest.activeLeader] &&
         latest.leaderMembers[latest.activeLeader].length > 0
@@ -507,12 +732,7 @@ export default function App() {
           item.name
         ) {
           if (!nextRecords[item.name]) {
-            nextRecords[item.name] = {
-              log: {},
-              c1: {},
-              c2: {},
-              editedAt: baseTime,
-            };
+            nextRecords[item.name] = createEmptyTraineeRecord(baseTime);
             newTrainees.push([item.name, nextRecords[item.name]]);
           }
           nextCompleted = nextCompleted.filter((t) => t !== item.name);
@@ -726,12 +946,7 @@ export default function App() {
           (nextStage === 'Signup' || nextStage === 'Training') &&
           !nextRecords[item.name];
         if (createdTraining) {
-          nextRecords[item.name] = {
-            log: {},
-            c1: {},
-            c2: {},
-            editedAt: nowMs,
-          };
+          nextRecords[item.name] = createEmptyTraineeRecord(nowMs);
         }
         const nextState: AppState = {
           ...latest,
@@ -766,12 +981,9 @@ export default function App() {
         );
       } else {
         const createdTraining = !latest.trainingRecords[item.name];
-        const nextRec: TraineeRecord = latest.trainingRecords[item.name] || {
-          log: {},
-          c1: {},
-          c2: {},
-          editedAt: Date.now(),
-        };
+        const nextRec: TraineeRecord =
+          latest.trainingRecords[item.name] ||
+          createEmptyTraineeRecord(Date.now());
         setState((prev) => ({
           ...prev,
           activeTrainee: item.name,
@@ -807,12 +1019,7 @@ export default function App() {
         Boolean(item.name) &&
         !nextRecords[item.name];
       if (createdTraining) {
-        nextRecords[item.name] = {
-          log: {},
-          c1: {},
-          c2: {},
-          editedAt: nowMs,
-        };
+        nextRecords[item.name] = createEmptyTraineeRecord(nowMs);
       }
       const nextState: AppState = {
         ...latest,
@@ -874,13 +1081,6 @@ export default function App() {
 
   const handleDeleteProspect = useCallback(
     (prospectId: string) => {
-      if (!canDeleteCentralRecords) {
-        showToast(
-          'केवल Master Admin ही प्रॉस्पेक्ट हटा सकते हैं।',
-          'Only Master Admin can delete prospects in the central workspace.'
-        );
-        return;
-      }
       setState((prev) => ({
         ...prev,
         prospects: prev.prospects.filter((p) => p.id !== prospectId),
@@ -888,7 +1088,7 @@ export default function App() {
       void deleteProspectWithGuard(prospectId);
       showToast('प्रॉस्पेक्ट हटा दिया गया', 'Prospect removed');
     },
-    [canDeleteCentralRecords, deleteProspectWithGuard, showToast]
+    [deleteProspectWithGuard, showToast]
   );
 
   const handleUpsertDailyLog = useCallback(
@@ -956,13 +1156,6 @@ export default function App() {
 
   const handleDeleteDailyLog = useCallback(
     (logId: string) => {
-      if (!canDeleteCentralRecords) {
-        showToast(
-          'केवल Master Admin ही दैनिक लॉग हटा सकते हैं।',
-          'Only Master Admin can delete daily logs in the central workspace.'
-        );
-        return;
-      }
       setState((prev) => ({
         ...prev,
         dailyLogs: prev.dailyLogs.filter((l) => l.id !== logId),
@@ -970,7 +1163,7 @@ export default function App() {
       void deleteDailyLogWithGuard(logId);
       showToast('दैनिक डेटा हटा दिया गया', 'Daily log deleted');
     },
-    [canDeleteCentralRecords, deleteDailyLogWithGuard, showToast]
+    [deleteDailyLogWithGuard, showToast]
   );
 
   const handleSaveAttendanceBatch = useCallback(
@@ -998,7 +1191,7 @@ export default function App() {
             markedAt: nowStr,
             editedAt: nowMs,
           });
-        } else if (canDeleteCentralRecords) {
+        } else {
           deleteIds.push(docId);
         }
       }
@@ -1026,7 +1219,7 @@ export default function App() {
         );
       }
     },
-    [canDeleteCentralRecords, saveMemberAttendanceNow, showToast]
+    [saveMemberAttendanceNow, showToast]
   );
 
   // Training actions
@@ -1059,11 +1252,9 @@ export default function App() {
 
   const currentTraineeRecord: TraineeRecord = useMemo(
     () =>
-      state.trainingRecords[activeTrainee] || {
-        log: {},
-        c1: {},
-        c2: {},
-      },
+      state.trainingRecords[activeTrainee]
+        ? normalizeTraineeRecord(state.trainingRecords[activeTrainee])
+        : createEmptyTraineeRecord(),
     [state.trainingRecords, activeTrainee]
   );
 
@@ -1080,12 +1271,9 @@ export default function App() {
       if (!cleanName) return;
       const latest = stateRef.current;
 
-      const existingRec = latest.trainingRecords[cleanName] || {
-        log: {},
-        c1: {},
-        c2: {},
-        editedAt: Date.now(),
-      };
+      const existingRec = latest.trainingRecords[cleanName]
+        ? normalizeTraineeRecord(latest.trainingRecords[cleanName])
+        : createEmptyTraineeRecord(Date.now());
       const prevCompleted = latest.completedTrainees || [];
       const wasCompleted = prevCompleted.includes(cleanName);
       const nextCompleted = wasCompleted
@@ -1118,13 +1306,6 @@ export default function App() {
 
   const handleDeleteTrainee = useCallback(
     (traineeName: string) => {
-      if (!canDeleteCentralRecords) {
-        showToast(
-          'केवल Master Admin ही ट्रेनिंग रिकॉर्ड हटा सकते हैं।',
-          'Only Master Admin can remove training records in the central workspace.'
-        );
-        return;
-      }
       const latest = stateRef.current;
       const nextRecords = { ...latest.trainingRecords };
       delete nextRecords[traineeName];
@@ -1176,7 +1357,6 @@ export default function App() {
       );
     },
     [
-      canDeleteCentralRecords,
       allTrainees,
       deleteTrainingWithGuard,
       syncWorkspaceConfigNow,
@@ -1188,15 +1368,23 @@ export default function App() {
   const handleUpdateTrainerName = useCallback(
     (modId: string, trainer: string) => {
       if (!activeTrainee) return;
-      const rec = stateRef.current.trainingRecords[activeTrainee] || {
-        log: {},
-        c1: {},
-        c2: {},
-      };
-      const existing = rec.log[modId] || { trainer: '', done: false };
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
+      const nextTrainerNames = { ...(rec.trainerNames || {}), [modId]: trainer };
+      let nextHistory = rec.trainingHistory || [];
+      if (!isHistoricalTrainingModule(modId)) {
+        const title = getTrainerModuleTitle(modId);
+        nextHistory = nextHistory.map((h) =>
+          h.trainingName === title || h.trainingName === modId
+            ? { ...h, trainerName: trainer.trim() }
+            : h
+        );
+      }
       const nextRec: TraineeRecord = {
         ...rec,
-        log: { ...rec.log, [modId]: { ...existing, trainer } },
+        trainerNames: nextTrainerNames,
+        trainingHistory: nextHistory,
         editedAt: Date.now(),
       };
       setState((prev) => ({
@@ -1211,18 +1399,156 @@ export default function App() {
     [activeTrainee, scheduleTrainingSync]
   );
 
-  const handleToggleTrainerModule = useCallback(
-    (modId: string, done: boolean) => {
+  const handleLogEsbiCompletion = useCallback(
+    (modId: string) => {
       if (!activeTrainee) return;
-      const rec = stateRef.current.trainingRecords[activeTrainee] || {
-        log: {},
-        c1: {},
-        c2: {},
-      };
-      const existing = rec.log[modId] || { trainer: '', done: false };
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
+      const trainingName = getTrainerModuleTitle(modId);
+      const completedAt = formatLocalDateTimeWithSeconds();
+      const date = getLocalDateKey();
+      const trainerName = (rec.trainerNames?.[modId] || '').trim();
+      const nextHistory = [
+        ...(rec.trainingHistory || []),
+        {
+          trainingName,
+          completedAt,
+          date,
+          ...(trainerName ? { trainerName } : {}),
+        },
+      ].slice(-200);
+      const countForModule = nextHistory.filter(
+        (h) => h.trainingName === trainingName || h.trainingName === modId
+      ).length;
       const nextRec: TraineeRecord = {
         ...rec,
-        log: { ...rec.log, [modId]: { ...existing, done } },
+        trainingHistory: nextHistory,
+        editedAt: Date.now(),
+      };
+      setState((prev) => ({
+        ...prev,
+        trainingRecords: {
+          ...prev.trainingRecords,
+          [activeTrainee]: nextRec,
+        },
+      }));
+      scheduleTrainingSync(activeTrainee, nextRec, true);
+      showToast(
+        `${trainingName} पूर्ण लॉग हुआ (${countForModule}x) · ${completedAt}${trainerName ? ` · ट्रेनर: ${trainerName}` : ''}`,
+        `${trainingName} logged (${countForModule}x) · ${completedAt}${trainerName ? ` · Trainer: ${trainerName}` : ''}`
+      );
+    },
+    [activeTrainee, scheduleTrainingSync, showToast]
+  );
+
+  const handleUpdateTrainingHistoryEntry = useCallback(
+    (historyIndex: number, updates: { trainerName: string; date: string }) => {
+      if (!activeTrainee) return;
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
+      const currentHistory = rec.trainingHistory || [];
+      if (historyIndex < 0 || historyIndex >= currentHistory.length) return;
+      const target = currentHistory[historyIndex];
+      const cleanDate = updates.date.trim() || target.date || getLocalDateKey();
+      const cleanTrainer = updates.trainerName.trim();
+      const timeSuffix =
+        target.completedAt && target.completedAt.length > 10
+          ? target.completedAt.slice(10)
+          : '';
+      const nextCompletedAt =
+        /^\d{4}-\d{2}-\d{2}$/.test(cleanDate) && target.completedAt
+          ? `${cleanDate}${timeSuffix}`
+          : cleanDate || target.completedAt;
+
+      const nextHistory = currentHistory.map((item, idx) =>
+        idx === historyIndex
+          ? {
+              ...item,
+              date: cleanDate,
+              completedAt: nextCompletedAt,
+              trainerName: cleanTrainer,
+            }
+          : item
+      );
+      const nextRec: TraineeRecord = {
+        ...rec,
+        trainingHistory: nextHistory,
+        editedAt: Date.now(),
+      };
+      setState((prev) => ({
+        ...prev,
+        trainingRecords: {
+          ...prev.trainingRecords,
+          [activeTrainee]: nextRec,
+        },
+      }));
+      scheduleTrainingSync(activeTrainee, nextRec, true);
+      showToast(
+        `${target.trainingName} सत्र अपडेट हो गया`,
+        `Updated ${target.trainingName} session`
+      );
+    },
+    [activeTrainee, scheduleTrainingSync, showToast]
+  );
+
+  const handleRemoveTrainingHistoryEntry = useCallback(
+    (historyIndex: number) => {
+      if (!activeTrainee) return;
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
+      const currentHistory = rec.trainingHistory || [];
+      if (historyIndex < 0 || historyIndex >= currentHistory.length) return;
+      const removed = currentHistory[historyIndex];
+      const nextHistory = currentHistory.filter((_, idx) => idx !== historyIndex);
+      const nextRec: TraineeRecord = {
+        ...rec,
+        trainingHistory: nextHistory,
+        editedAt: Date.now(),
+      };
+      setState((prev) => ({
+        ...prev,
+        trainingRecords: {
+          ...prev.trainingRecords,
+          [activeTrainee]: nextRec,
+        },
+      }));
+      scheduleTrainingSync(activeTrainee, nextRec, true);
+      showToast(
+        `${removed.trainingName} की एंट्री हटाई गई`,
+        `Removed ${removed.trainingName} completion entry`
+      );
+    },
+    [activeTrainee, scheduleTrainingSync, showToast]
+  );
+
+  const handleToggleSingleModule = useCallback(
+    (modId: string, done: boolean) => {
+      if (!activeTrainee) return;
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
+      const trainingName = getTrainerModuleTitle(modId);
+      const filteredHistory = (rec.trainingHistory || []).filter(
+        (h) => h.trainingName !== trainingName && h.trainingName !== modId
+      );
+      const trainerName = (rec.trainerNames?.[modId] || '').trim();
+      const nextHistory = done
+        ? [
+            ...filteredHistory,
+            {
+              trainingName,
+              completedAt: formatLocalDateTimeWithSeconds(),
+              date: getLocalDateKey(),
+              ...(trainerName ? { trainerName } : {}),
+            },
+          ].slice(-200)
+        : filteredHistory;
+      const nextRec: TraineeRecord = {
+        ...rec,
+        trainingHistory: nextHistory,
         editedAt: Date.now(),
       };
       setState((prev) => ({
@@ -1244,11 +1570,9 @@ export default function App() {
   const handleToggleChecklist20 = useCallback(
     (idx: number, done: boolean) => {
       if (!activeTrainee) return;
-      const rec = stateRef.current.trainingRecords[activeTrainee] || {
-        log: {},
-        c1: {},
-        c2: {},
-      };
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
       const nextC1 = { ...rec.c1 };
       if (done) nextC1[idx] = getLocalDateKey();
       else delete nextC1[idx];
@@ -1273,11 +1597,9 @@ export default function App() {
   const handleToggleSop18 = useCallback(
     (sl: number, done: boolean) => {
       if (!activeTrainee) return;
-      const rec = stateRef.current.trainingRecords[activeTrainee] || {
-        log: {},
-        c1: {},
-        c2: {},
-      };
+      const rec = normalizeTraineeRecord(
+        stateRef.current.trainingRecords[activeTrainee]
+      );
       const nextC2 = { ...rec.c2 };
       if (done) nextC2[sl] = getLocalDateKey();
       else delete nextC2[sl];
@@ -1374,6 +1696,35 @@ export default function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 md:py-8">
+        {isChildMasterMode && activeChildMaster && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-300 bg-indigo-50/90 px-4 py-2.5 text-xs text-indigo-950">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-md bg-indigo-700 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
+                Child Master Mode
+              </span>
+              <span className="font-bold text-indigo-950">
+                {activeChildMaster.name}
+              </span>
+              <span className="text-indigo-800">
+                {state.lang === 'hi'
+                  ? '· पूर्णतः अलग (Siloed) वर्कस्पेस — Parent डेटा से Zero Cross-Access'
+                  : '· Isolated Siloed Workspace — Zero Cross-Access with Parent'}
+              </span>
+            </div>
+            {!activeChildMaster.isEmailIsolated && (
+              <button
+                type="button"
+                onClick={() => void handleExitChildMaster()}
+                className="rounded-lg border border-indigo-300 bg-white px-3 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
+              >
+                {state.lang === 'hi'
+                  ? 'Parent पर वापस जाएं'
+                  : 'Exit Child Master'}
+              </button>
+            )}
+          </div>
+        )}
+
         {firestoreQuotaExceeded && (
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-amber-400 bg-amber-100/90 px-4 py-3 text-xs text-amber-950">
             <div className="space-y-1">
@@ -1398,6 +1749,55 @@ export default function App() {
           </div>
         )}
 
+        {isVerifiedUser && !isEmailApproved && (
+          <div
+            className={`mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+              emailApprovalStatus === 'rejected'
+                ? 'border-rose-300 bg-rose-50 text-rose-950'
+                : 'border-amber-400 bg-amber-100/90 text-amber-950'
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
+                    emailApprovalStatus === 'rejected'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-amber-400 text-stone-950'
+                  }`}
+                >
+                  {emailApprovalStatus === 'rejected'
+                    ? state.lang === 'hi'
+                      ? 'स्वीकृत नहीं'
+                      : 'NOT APPROVED'
+                    : state.lang === 'hi'
+                      ? 'स्वीकृति लंबित'
+                      : 'PENDING APPROVAL'}
+                </span>
+                <span className="font-bold">
+                  {user?.email}
+                </span>
+              </div>
+              <p className="text-stone-800">
+                {emailApprovalStatus === 'rejected'
+                  ? state.lang === 'hi'
+                    ? 'इस ईमेल का क्लाउड एक्सेस Master Leader द्वारा अस्वीकृत/रद्द किया गया है। Firestore सिंक पूरी तरह बंद है।'
+                    : 'Cloud access for this email is rejected/revoked by Master Leader. Firestore sync is strictly disabled.'
+                  : state.lang === 'hi'
+                    ? 'आपका Google लॉगिन Pending अवस्था में है। जब तक Master Leader इसे स्वीकृत नहीं करते, Firestore सिंक पूरी तरह बंद रहेगा।'
+                    : 'Your Google account is in Pending state. Firestore sync remains strictly disabled until approved by the Master Leader.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleGoogleLogout()}
+              className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-stone-800 hover:bg-amber-50 whitespace-nowrap"
+            >
+              {state.lang === 'hi' ? 'साइन आउट' : 'Sign Out'}
+            </button>
+          </div>
+        )}
+
         {currentPage === 'home' && (
           <HomePage
             lang={state.lang}
@@ -1406,14 +1806,17 @@ export default function App() {
             activeLeader={state.activeLeader}
             isCloudSignedIn={isVerifiedUser}
             userEmail={user?.email}
-            isCentralAuthorized={Boolean(workspaceCtx?.isAuthorizedMember)}
+            emailApprovalStatus={emailApprovalStatus}
+            isMasterEmailAdmin={isMasterEmailAdmin}
+            pendingApprovalCount={pendingApprovalCount}
+            workspaceId={workspaceCtx?.workspaceId || activeChildMaster?.id}
             isLoggingIn={isLoggingIn}
-            onMasterLogin={handleMasterLogin}
+            subMasters={subMasters}
+            activeChildMaster={activeChildMaster}
+            onMasterLogin={(pin, selectedChildMasterId) =>
+              void handleMasterLogin(pin, selectedChildMasterId)
+            }
             onLeaderLogin={handleLeaderLogin}
-            onOpenGemini={() => {
-              setGeminiProspect(null);
-              setIsGeminiOpen(true);
-            }}
             onFirebaseSignIn={() => void handleFirebaseSignIn()}
             onGoogleLogout={() => void handleGoogleLogout()}
           />
@@ -1429,10 +1832,20 @@ export default function App() {
             spreadsheetId={state.spreadsheetId}
             canSyncSheets={canUseDriveAndSheets}
             isSyncing={isSheetSyncing}
-            isWorkspaceAdmin={isWorkspaceAdmin}
-            authorizedMembers={authorizedMembers}
-            onAuthorizeTeamMember={handleAuthorizeTeamMember}
-            onRevokeTeamMember={handleRevokeTeamMember}
+            isChildMasterMode={isChildMasterMode}
+            activeChildMasterName={activeChildMaster?.name || ''}
+            isEmailIsolatedChild={Boolean(activeChildMaster?.isEmailIsolated)}
+            subMasters={subMasters}
+            isCloudSignedIn={isVerifiedUser}
+            isMasterEmailAdmin={isMasterEmailAdmin}
+            userEmail={user?.email}
+            emailApprovals={emailApprovals}
+            onApproveEmail={approveEmailAddress}
+            onRejectEmail={rejectEmailAddress}
+            onDeleteEmailApproval={(emailKey) =>
+              void deleteEmailApproval(emailKey)
+            }
+            onSignInMasterGoogle={() => void handleFirebaseSignIn()}
             onOpenLeader={handleOpenLeaderFromMaster}
             onOpenTraining={() => handleOpenTrainingWithTrainee()}
             onOpenDrive={() => setIsDriveOpen(true)}
@@ -1441,6 +1854,17 @@ export default function App() {
             onToast={showToast}
             onAddLeader={handleAddLeader}
             onDeleteLeader={handleDeleteLeader}
+            onClearAllLeaders={handleClearAllLeaders}
+            onRegisterChildMaster={registerChildMaster}
+            onToggleChildMasterStatus={(childId) =>
+              void toggleChildMasterStatus(childId)
+            }
+            onDeleteChildMaster={handleDeleteChildMasterWithConfirm}
+            onSwitchToChildWorkspace={(child) =>
+              void handleOpenChildWorkspaceFromMaster(child)
+            }
+            onExitChildWorkspace={() => void handleExitChildMaster()}
+            onLockMaster={handleLockMaster}
           />
         )}
 
@@ -1500,6 +1924,7 @@ export default function App() {
         {currentPage === 'training' && (
           <TrainingPage
             lang={state.lang}
+            leaders={state.leaders}
             trainees={allTrainees}
             activeTrainee={activeTrainee}
             subtab={state.trainingSubtab}
@@ -1511,7 +1936,10 @@ export default function App() {
               setState((prev) => ({ ...prev, trainingSubtab: subtab }))
             }
             onUpdateTrainerName={handleUpdateTrainerName}
-            onToggleTrainerModule={handleToggleTrainerModule}
+            onLogEsbiCompletion={handleLogEsbiCompletion}
+            onUpdateTrainingHistoryEntry={handleUpdateTrainingHistoryEntry}
+            onRemoveTrainingHistoryEntry={handleRemoveTrainingHistoryEntry}
+            onToggleSingleModule={handleToggleSingleModule}
             onToggleChecklist20={handleToggleChecklist20}
             onToggleSop18={handleToggleSop18}
             onAddTrainee={handleAddTrainee}

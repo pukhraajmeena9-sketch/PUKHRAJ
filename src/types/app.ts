@@ -22,7 +22,41 @@ export type SyncStatus =
   | 'synced'
   | 'offline'
   | 'error'
-  | 'auth_required';
+  | 'auth_required'
+  | 'pending_approval'
+  | 'rejected_approval';
+
+export type EmailApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface EmailApprovalRecord {
+  emailKey: string;
+  email: string;
+  requesterUid: string;
+  displayName: string;
+  status: EmailApprovalStatus;
+  reviewedByEmail: string;
+  reviewNote: string;
+  requestedAtLabel: string;
+  reviewedAtLabel: string;
+  masterWorkspaceId?: string;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export type MasterRole = 'parent' | 'child_master' | 'approved_member';
+
+export type SubMasterStatus = 'active' | 'revoked';
+
+export interface SubMasterAccount {
+  id: string;
+  parentOwnerId: string;
+  parentWorkspaceId: string;
+  name: string;
+  designatedEmail: string;
+  childPin: string;
+  status: SubMasterStatus;
+  createdAtMs?: number;
+}
 
 export interface Prospect {
   id: string;
@@ -48,13 +82,16 @@ export interface TeamMember {
   addedDate: string;
 }
 
-export interface TrainerLogEntry {
-  trainer: string;
-  done: boolean;
+export interface TrainingHistoryEntry {
+  trainingName: string;
+  completedAt: string;
+  date?: string;
+  trainerName?: string;
 }
 
 export interface TraineeRecord {
-  log: Record<string, TrainerLogEntry>;
+  trainingHistory: TrainingHistoryEntry[];
+  trainerNames?: Record<string, string>;
   c1: Record<number, string>;
   c2: Record<number, string>;
   editedAt?: number;
@@ -93,12 +130,6 @@ export interface AttendanceBatchItem {
   status: MemberAttendanceStatus | null;
 }
 
-export interface AuthorizedMemberEntry {
-  key: string;
-  email: string;
-  label: string;
-}
-
 export interface AppState {
   lang: Lang;
   isMasterAuthenticated: boolean;
@@ -120,7 +151,6 @@ export interface AppState {
   spreadsheetTitle: string;
   lastSyncedAt: string | null;
   completedTrainees?: string[];
-  teamEmails?: string[];
 }
 
 export interface ConfirmDialogState {

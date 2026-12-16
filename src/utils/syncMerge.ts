@@ -4,7 +4,9 @@ import {
   MemberAttendanceRecord,
   Prospect,
   TraineeRecord,
+  TrainingHistoryEntry,
 } from '../types/app';
+import { normalizeTraineeRecord } from '../data/constants';
 
 /**
  * Parses common date/time formats stored in the app and Google Sheets:
@@ -23,15 +25,16 @@ export function parseTimestampMs(
   if (!raw) return 0;
 
   const amPmMatch = raw.match(
-    /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i
+    /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)$/i
   );
   if (amPmMatch) {
-    const [, y, m, d, hhStr, mmStr, period] = amPmMatch;
+    const [, y, m, d, hhStr, mmStr, ssStr, period] = amPmMatch;
     let hh = Number(hhStr);
     const mm = Number(mmStr);
+    const ss = Number(ssStr || 0);
     if (period.toUpperCase() === 'PM' && hh < 12) hh += 12;
     if (period.toUpperCase() === 'AM' && hh === 12) hh = 0;
-    const dt = new Date(Number(y), Number(m) - 1, Number(d), hh, mm, 0, 0);
+    const dt = new Date(Number(y), Number(m) - 1, Number(d), hh, mm, ss, 0);
     return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
   }
 
@@ -172,33 +175,65 @@ export function mergeProspectsByTimestamp(
 }
 
 /**
- * Merges training records conservatively: preserves completed checkmarks and
- * trainer assignments from both local/Firestore and remote sheet sources.
+ * Merges training records conservatively: preserves historical completion events,
+ * trainer assignments, and checklist dates from both local/Firestore and remote sources.
  */
 export function mergeTrainingRecordsSafe(
   localMap: Record<string, TraineeRecord>,
   remoteMap: Record<string, TraineeRecord>
 ): Record<string, TraineeRecord> {
-  const next: Record<string, TraineeRecord> = { ...localMap };
+  const next: Record<string, TraineeRecord> = {};
+  for (const [k, v] of Object.entries(localMap || {})) {
+    next[k] = normalizeTraineeRecord(v);
+  }
 
-  for (const [trainee, remoteRec] of Object.entries(remoteMap)) {
+  for (const [trainee, rawRemoteRec] of Object.entries(remoteMap || {})) {
+    const remoteRec = normalizeTraineeRecord(rawRemoteRec);
     const localRec = next[trainee];
     if (!localRec) {
       next[trainee] = remoteRec;
       continue;
     }
 
-    const mergedLog = { ...localRec.log };
-    for (const [modId, remoteEntry] of Object.entries(remoteRec.log || {})) {
-      const localEntry = mergedLog[modId];
-      if (!localEntry) {
-        mergedLog[modId] = remoteEntry;
-      } else {
-        mergedLog[modId] = {
-          trainer: localEntry.trainer || remoteEntry.trainer || '',
-          done: Boolean(localEntry.done || remoteEntry.done),
+    const mergedHistory: TrainingHistoryEntry[] = [];
+    const seenIndexByKey = new Map<string, number>();
+    const addEntry = (entry: TrainingHistoryEntry) => {
+      if (!entry.trainingName || !entry.completedAt) return;
+      const trainingName = entry.trainingName.trim();
+      const completedAt = entry.completedAt.trim();
+      const date = (entry.date || completedAt.slice(0, 10)).trim();
+      const trainerName = (entry.trainerName || '').trim();
+      const key = `${trainingName.toLowerCase()}::${completedAt}`;
+      const existingIdx = seenIndexByKey.get(key);
+      if (existingIdx !== undefined) {
+        const existing = mergedHistory[existingIdx];
+        mergedHistory[existingIdx] = {
+          ...existing,
+          ...(existing.date || date ? { date: existing.date || date } : {}),
+          ...(existing.trainerName || trainerName
+            ? { trainerName: existing.trainerName || trainerName }
+            : {}),
         };
+        return;
       }
+      seenIndexByKey.set(key, mergedHistory.length);
+      mergedHistory.push({
+        trainingName,
+        completedAt,
+        ...(date ? { date } : {}),
+        ...(trainerName ? { trainerName } : {}),
+      });
+    };
+
+    for (const item of localRec.trainingHistory || []) addEntry(item);
+    for (const item of remoteRec.trainingHistory || []) addEntry(item);
+
+    const mergedTrainerNames: Record<string, string> = {
+      ...(remoteRec.trainerNames || {}),
+      ...(localRec.trainerNames || {}),
+    };
+    for (const [k, v] of Object.entries(remoteRec.trainerNames || {})) {
+      if (!mergedTrainerNames[k] && v) mergedTrainerNames[k] = v;
     }
 
     const mergeDateDict = (
@@ -222,10 +257,12 @@ export function mergeTrainingRecordsSafe(
     };
 
     next[trainee] = {
-      log: mergedLog,
+      trainingHistory: mergedHistory.slice(0, 200),
+      trainerNames: mergedTrainerNames,
       c1: mergeDateDict(localRec.c1 || {}, remoteRec.c1 || {}),
       c2: mergeDateDict(localRec.c2 || {}, remoteRec.c2 || {}),
-      editedAt: Math.max(localRec.editedAt || 0, remoteRec.editedAt || 0) || Date.now(),
+      editedAt:
+        Math.max(localRec.editedAt || 0, remoteRec.editedAt || 0) || Date.now(),
     };
   }
 

@@ -1,13 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Users,
-  Sparkles,
   LogIn,
   LogOut,
   CheckCircle2,
+  Clock,
+  ShieldAlert,
 } from 'lucide-react';
-import { Lang } from '../types/app';
+import { EmailApprovalStatus, Lang, SubMasterAccount } from '../types/app';
 import { CountdownHero } from './CountdownHero';
 
 interface HomePageProps {
@@ -17,11 +18,20 @@ interface HomePageProps {
   activeLeader: string;
   isCloudSignedIn?: boolean;
   userEmail?: string | null;
-  isCentralAuthorized?: boolean;
+  workspaceId?: string | null;
   isLoggingIn?: boolean;
-  onMasterLogin: (pin: string) => void;
+  emailApprovalStatus?: EmailApprovalStatus | 'none';
+  isMasterEmailAdmin?: boolean;
+  pendingApprovalCount?: number;
+  subMasters?: SubMasterAccount[];
+  activeChildMaster?: {
+    id: string;
+    name: string;
+    childPin: string;
+    isEmailIsolated: boolean;
+  } | null;
+  onMasterLogin: (pin: string, selectedChildMasterId?: string) => void;
   onLeaderLogin: (leader: string, pin: string) => void;
-  onOpenGemini: () => void;
   onFirebaseSignIn?: () => void;
   onGoogleLogout?: () => void;
 }
@@ -33,24 +43,70 @@ export const HomePage: React.FC<HomePageProps> = ({
   activeLeader,
   isCloudSignedIn,
   userEmail,
-  isCentralAuthorized,
+  workspaceId,
   isLoggingIn,
+  emailApprovalStatus = 'none',
+  isMasterEmailAdmin = false,
+  pendingApprovalCount = 0,
+  subMasters = [],
+  activeChildMaster = null,
   onMasterLogin,
   onLeaderLogin,
-  onOpenGemini,
   onFirebaseSignIn,
   onGoogleLogout,
 }) => {
   const isHi = lang === 'hi';
+  const isPendingApproval = Boolean(
+    isCloudSignedIn && emailApprovalStatus === 'pending'
+  );
+  const isRejectedApproval = Boolean(
+    isCloudSignedIn && emailApprovalStatus === 'rejected'
+  );
+  const isApprovedCloudUser = Boolean(
+    isCloudSignedIn && emailApprovalStatus === 'approved'
+  );
   const [pin, setPin] = useState('');
+  const [selectedMasterScope, setSelectedMasterScope] = useState<string>(
+    activeChildMaster ? activeChildMaster.id : '__parent__'
+  );
   const [selectedLeader, setSelectedLeader] = useState(
     leaders.includes(activeLeader) ? activeLeader : leaders[0] || ''
   );
   const [leaderPin, setLeaderPin] = useState('');
 
+  const switchableChildMasters = subMasters.filter(
+    (s) => s.status === 'active' && !s.designatedEmail
+  );
+
+  useEffect(() => {
+    if (activeChildMaster) {
+      setSelectedMasterScope(activeChildMaster.id);
+    } else if (
+      selectedMasterScope !== '__parent__' &&
+      !switchableChildMasters.some((s) => s.id === selectedMasterScope)
+    ) {
+      setSelectedMasterScope('__parent__');
+    }
+  }, [activeChildMaster, switchableChildMasters, selectedMasterScope]);
+
+  useEffect(() => {
+    setSelectedLeader((prev) => {
+      if (prev && leaders.includes(prev)) return prev;
+      if (activeLeader && leaders.includes(activeLeader)) return activeLeader;
+      return leaders[0] || '';
+    });
+  }, [leaders, activeLeader]);
+
   const handleMasterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onMasterLogin(pin);
+    if (activeChildMaster?.isEmailIsolated) {
+      onMasterLogin(pin, activeChildMaster.id);
+    } else {
+      onMasterLogin(
+        pin,
+        selectedMasterScope !== '__parent__' ? selectedMasterScope : undefined
+      );
+    }
     setPin('');
   };
 
@@ -65,43 +121,69 @@ export const HomePage: React.FC<HomePageProps> = ({
     <div className="space-y-6">
       <CountdownHero lang={lang} challengeStartDate={challengeStartDate} />
 
-      {/* Verified Google Account & Cloud Sync Banner */}
+      {/* Verified Google Account & Approval Status Banner */}
       {onFirebaseSignIn && (
         <div
           className={`flex flex-col justify-between gap-3 rounded-xl border px-5 py-3.5 shadow-sm sm:flex-row sm:items-center ${
-            isCloudSignedIn
+            isApprovedCloudUser
               ? 'border-emerald-300 bg-[#fffdf2]'
-              : 'border-amber-400 bg-amber-50'
+              : isRejectedApproval
+                ? 'border-rose-300 bg-rose-50'
+                : 'border-amber-400 bg-amber-50'
           }`}
         >
           <div className="flex items-center gap-3">
-            {isCloudSignedIn ? (
+            {isApprovedCloudUser ? (
               <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+            ) : isRejectedApproval ? (
+              <ShieldAlert className="h-5 w-5 shrink-0 text-rose-700" />
+            ) : isPendingApproval ? (
+              <Clock className="h-5 w-5 shrink-0 text-amber-800" />
             ) : (
               <LogIn className="h-5 w-5 shrink-0 text-amber-800" />
             )}
             <div>
               <h2 className="text-sm font-bold text-stone-900">
-                {isCloudSignedIn
-                  ? isHi
-                    ? `सत्यापित Google खाता सक्रिय: ${userEmail || ''}`
-                    : `Verified Google Account: ${userEmail || ''}`
-                  : isHi
-                    ? 'सुरक्षित टीम क्लाउड सिंक के लिए Google Sign-In आवश्यक है'
-                    : 'Sign in with Verified Google Account for Team Cloud Sync'}
+                {isApprovedCloudUser
+                  ? activeChildMaster
+                    ? isHi
+                      ? `सत्यापित Google खाता: ${userEmail || ''} · Child Master (${activeChildMaster.name})`
+                      : `Verified Google Account: ${userEmail || ''} · Child Master (${activeChildMaster.name})`
+                    : isHi
+                      ? `सत्यापित व स्वीकृत Google खाता: ${userEmail || ''}`
+                      : `Verified & Approved Account: ${userEmail || ''}`
+                  : isRejectedApproval
+                    ? isHi
+                      ? `ईमेल स्वीकृत नहीं है: ${userEmail || ''}`
+                      : `Access Not Approved: ${userEmail || ''}`
+                    : isPendingApproval
+                      ? isHi
+                        ? `Master Leader स्वीकृति लंबित: ${userEmail || ''}`
+                        : `Pending Master Leader Approval: ${userEmail || ''}`
+                      : isHi
+                        ? 'सुरक्षित क्लाउड सिंक के लिए Google Sign-In आवश्यक है'
+                        : 'Sign in with Verified Google Account for Isolated Cloud Sync'}
               </h2>
               <p className="text-xs text-stone-600">
-                {isCloudSignedIn
-                  ? isCentralAuthorized
+                {isApprovedCloudUser
+                  ? activeChildMaster
                     ? isHi
-                      ? 'PUKHRAJ Team क्लाउड डेटाबेस से सुरक्षित रीयल-टाइम सिंक चालू है।'
-                      : 'Secure real-time sync active with the PUKHRAJ Team workspace.'
+                      ? `यह पूरी तरह अलग Child Master वर्कस्पेस है (${workspaceId ? workspaceId.slice(0, 12) : ''}) — पैरेंट एडमिन से कोई डेटा साझा नहीं होता।`
+                      : `Strictly siloed Child Master workspace (${workspaceId ? workspaceId.slice(0, 12) : ''}) with zero cross-access to Parent Admin data.`
                     : isHi
-                      ? 'व्यक्तिगत क्लाउड वर्कस्पेस सक्रिय है। केंद्रीय टीम डेटा के लिए Master Admin से अपनी ईमेल जोड़ने को कहें।'
-                      : 'Personal cloud workspace active. Ask Master Admin to grant access for central team sync.'
-                  : isHi
-                    ? 'बिना सत्यापित Google ईमेल के टीम डेटा सर्वर पर सिंक नहीं होगा। अभी केवल लोकल मोड सक्रिय है।'
-                    : 'Team database sync requires verified Google email sign-in. Local browser mode is active.'}
+                      ? `आपका अलग व्यक्तिगत क्लाउड वर्कस्पेस सक्रिय है${workspaceId ? ` (${workspaceId.slice(0, 8)}…)` : ''}। आपका डेटा पूरी तरह सुरक्षित और पृथक है।`
+                      : `Your isolated cloud workspace is active${workspaceId ? ` (${workspaceId.slice(0, 8)}…)` : ''}. Your data is strictly scoped to your account.`
+                  : isRejectedApproval
+                    ? isHi
+                      ? 'Master Leader ने इस ईमेल के लिए क्लाउड एक्सेस बंद किया है। Firestore सिंक पूर्णतः प्रतिबंधित है।'
+                      : 'Master Leader has not authorized this email. Firestore sync is strictly blocked.'
+                    : isPendingApproval
+                      ? isHi
+                        ? 'आपका अनुरोध Pending Dashboard में भेज दिया गया है। Master Leader द्वारा आपके ईमेल को स्वीकृत किए बिना Firestore सिंक चालू नहीं होगा।'
+                        : 'Your account landed in Pending state. Firestore cloud sync is strictly disabled until Master Leader manually approves your email.'
+                      : isHi
+                        ? 'नए Google ईमेल पहले Pending अवस्था में जाते हैं — Master Leader की स्वीकृति के बाद ही क्लाउड सिंक शुरू होगा।'
+                        : 'New Google accounts land in Pending state until Master Leader approves them for Firestore sync.'}
               </p>
             </div>
           </div>
@@ -141,61 +223,88 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4">
-        <div className="flex flex-col justify-between gap-3 rounded-xl border border-sky-300 bg-[#fffdf2] px-5 py-4 shadow-sm sm:flex-row sm:items-center">
-          <div className="flex items-center gap-3">
-            <Sparkles className="h-5 w-5 shrink-0 text-sky-700" />
-            <div>
-              <h2 className="text-sm font-bold text-stone-900">
-                {isHi
-                  ? 'Gemini AI कोच — कॉल स्क्रिप्ट व फ़नल सलाह'
-                  : 'Gemini AI Coach — Call Scripts & Funnel Guidance'}
-              </h2>
-              <p className="text-xs text-stone-600">
-                {isHi
-                  ? '100 Name List, Connectup कॉल और Training प्लान के लिए तुरंत मदद लें।'
-                  : 'Get instant guidance for 100 Name List, Connectup calls, and Training.'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenGemini}
-            className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 whitespace-nowrap shrink-0"
-          >
-            <Sparkles className="h-4 w-4" />
-            <span>{isHi ? 'Gemini AI खोलें' : 'Open Gemini AI'}</span>
-          </button>
-        </div>
-      </div>
-
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-        {/* Master Login Card */}
+        {/* Master / Child Master Login Card */}
         <form
           onSubmit={handleMasterSubmit}
           className="flex flex-col justify-between rounded-xl border border-amber-300 bg-[#fffdf2] p-6 shadow-sm"
         >
           <div>
-            <div className="flex items-center gap-2 text-xs font-bold tracking-wider text-amber-800">
-              <ShieldCheck className="h-4 w-4" />
-              <span>ADMIN ACCESS</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold tracking-wider text-amber-800">
+                <ShieldCheck className="h-4 w-4" />
+                <span>
+                  {activeChildMaster?.isEmailIsolated
+                    ? 'CHILD MASTER ACCESS'
+                    : 'MASTER ADMIN ACCESS'}
+                </span>
+              </div>
+              {isMasterEmailAdmin && pendingApprovalCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                  <Clock className="h-3 w-3" />
+                  {isHi
+                    ? `${pendingApprovalCount} ईमेल स्वीकृति लंबित`
+                    : `${pendingApprovalCount} Pending Approval${pendingApprovalCount > 1 ? 's' : ''}`}
+                </span>
+              )}
             </div>
             <h2 className="mt-2 text-xl font-bold text-stone-950">
-              {isHi ? 'Master Login (मास्टर लॉगिन)' : 'Master Login'}
+              {activeChildMaster?.isEmailIsolated
+                ? `Child Master Login — ${activeChildMaster.name}`
+                : isHi
+                  ? 'Master Login (मास्टर लॉगिन)'
+                  : 'Master Login'}
             </h2>
+            {!activeChildMaster?.isEmailIsolated && (
+              <p className="mt-1 text-xs text-stone-600">
+                {isHi
+                  ? 'मास्टर पोर्टल में लंबित ईमेल स्वीकृति डैशबोर्ड और टीम नियंत्रण उपलब्ध हैं।'
+                  : 'Includes Pending Email Approval dashboard & Master team controls.'}
+              </p>
+            )}
 
-            <div className="mt-4">
+            {!activeChildMaster?.isEmailIsolated &&
+              switchableChildMasters.length > 0 && (
+                <div className="mt-4">
+                  <select
+                    value={selectedMasterScope}
+                    onChange={(e) => setSelectedMasterScope(e.target.value)}
+                    aria-label="Select Master Account"
+                    className="min-h-[44px] w-full rounded-lg border border-amber-300 bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 focus:border-amber-600 focus:outline-none"
+                  >
+                    <option value="__parent__">
+                      {isHi
+                        ? 'Parent Master Admin (मुख्य वर्कस्पेस)'
+                        : 'Parent Master Admin (Main Workspace)'}
+                    </option>
+                    {switchableChildMasters.map((child) => (
+                      <option key={child.id} value={child.id}>
+                        {isHi
+                          ? `Child Master: ${child.name} (अलग वर्कस्पेस)`
+                          : `Child Master: ${child.name} (Isolated)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+            <div className="mt-3">
               <input
                 type="password"
                 inputMode="numeric"
-                maxLength={8}
+                maxLength={20}
                 autoComplete="off"
                 value={pin}
                 onChange={(e) => setPin(e.target.value)}
                 placeholder={
-                  isHi
-                    ? 'Master PIN दर्ज करें'
-                    : 'Enter Master PIN'
+                  activeChildMaster?.isEmailIsolated ||
+                  selectedMasterScope !== '__parent__'
+                    ? isHi
+                      ? 'Child Master PIN दर्ज करें'
+                      : 'Enter Child Master PIN'
+                    : isHi
+                      ? 'Master PIN दर्ज करें'
+                      : 'Enter Master PIN'
                 }
                 className="min-h-[44px] w-full rounded-lg border border-amber-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-400 focus:border-amber-600 focus:outline-none"
               />
@@ -206,7 +315,14 @@ export const HomePage: React.FC<HomePageProps> = ({
             type="submit"
             className="mt-4 min-h-[44px] w-full rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-bold text-stone-950 transition-colors hover:bg-amber-500 whitespace-nowrap"
           >
-            {isHi ? 'Master Dashboard खोलें' : 'Open Master Dashboard'}
+            {activeChildMaster?.isEmailIsolated ||
+            selectedMasterScope !== '__parent__'
+              ? isHi
+                ? 'Child Master वर्कस्पेस खोलें'
+                : 'Open Child Master Workspace'
+              : isHi
+                ? 'Master Dashboard खोलें'
+                : 'Open Master Dashboard'}
           </button>
         </form>
 
@@ -229,14 +345,23 @@ export const HomePage: React.FC<HomePageProps> = ({
               <select
                 value={selectedLeader}
                 onChange={(e) => setSelectedLeader(e.target.value)}
+                disabled={leaders.length === 0}
                 aria-label="Select Team Leader"
-                className="min-h-[44px] w-full rounded-lg border border-amber-300 bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 focus:border-sky-600 focus:outline-none"
+                className="min-h-[44px] w-full rounded-lg border border-amber-300 bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 focus:border-sky-600 focus:outline-none disabled:bg-amber-50 disabled:text-stone-500"
               >
-                {leaders.map((leader) => (
-                  <option key={leader} value={leader}>
-                    {leader}
+                {leaders.length === 0 ? (
+                  <option value="">
+                    {isHi
+                      ? 'पहले Master Dashboard से लीडर जोड़ें'
+                      : 'Add a leader from Master Dashboard first'}
                   </option>
-                ))}
+                ) : (
+                  leaders.map((leader) => (
+                    <option key={leader} value={leader}>
+                      {leader}
+                    </option>
+                  ))
+                )}
               </select>
 
               <input
@@ -258,7 +383,8 @@ export const HomePage: React.FC<HomePageProps> = ({
 
             <button
               type="submit"
-              className="min-h-[44px] w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-sky-700 whitespace-nowrap"
+              disabled={!selectedLeader}
+              className="min-h-[44px] w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
             >
               {isHi ? 'Team Leader Login करें' : 'Login as Team Leader'}
             </button>

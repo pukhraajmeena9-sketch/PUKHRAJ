@@ -22,67 +22,234 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // केवल वेरिफाइड ईमेल वाले यूज़र्स को ही असली यूज़र माना जाएगा
+    function isNonAnonymous() {
+      return !('firebase' in request.auth.token &&
+        'sign_in_provider' in request.auth.token.firebase &&
+        request.auth.token.firebase.sign_in_provider == 'anonymous');
+    }
+
     function isVerifiedUser() {
       return isSignedIn() &&
+        isNonAnonymous() &&
         'email_verified' in request.auth.token &&
         request.auth.token.email_verified == true &&
         'email' in request.auth.token &&
-        request.auth.token.email is string;
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 5 &&
+        request.auth.token.email.size() <= 128;
     }
 
-    function isBootstrappedAdmin() {
+    function toEmailDocId(email) {
+      return email.lower().replace('[^a-z0-9_-]', '_');
+    }
+
+    function myEmailKey() {
+      return toEmailDocId(request.auth.token.email);
+    }
+
+    function isMasterAdmin() {
       return isVerifiedUser() &&
         request.auth.token.email.lower() == 'mosampukhraj@gmail.com';
     }
 
-    function emailToKey(email) {
-      return email.lower().replace('[^a-z0-9_\\-]', '_');
-    }
-
-    function isAuthorizedTeamMember(workspaceId) {
+    function isApprovedEmail() {
       return isVerifiedUser() &&
-        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/authorizedMembers/$(emailToKey(request.auth.token.email))) &&
-        get(/databases/$(database)/documents/workspaces/$(workspaceId)/authorizedMembers/$(emailToKey(request.auth.token.email))).data.email == request.auth.token.email.lower();
-    }
-
-    function isWorkspaceOwner(workspaceId) {
-      return isVerifiedUser() && (
-        isBootstrappedAdmin() ||
-        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid
-      );
-    }
-
-    function isWorkspaceMember(workspaceId) {
-      return isVerifiedUser() && (
-        isWorkspaceOwner(workspaceId) ||
-        isAuthorizedTeamMember(workspaceId)
-      );
-    }
-
-    function isValidTeamEmailsField(data) {
-      return !('teamEmails' in data) || (
-        data.teamEmails is list &&
-        data.teamEmails.size() <= 50 &&
         (
-          data.teamEmails.size() == 0 ||
-          (data.teamEmails[0] is string && data.teamEmails[0].size() <= 150)
-        )
-      );
-    }
-
-    function isAuthorizedTeamEmailsOnCreate(workspaceId, data) {
-      return !('teamEmails' in data) ||
-        isWorkspaceOwner(workspaceId) ||
-        (
-          'teamEmails' in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data &&
-          data.teamEmails == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.teamEmails
+          isMasterAdmin() ||
+          (
+            exists(/databases/$(database)/documents/emailApprovals/$(myEmailKey())) &&
+            get(/databases/$(database)/documents/emailApprovals/$(myEmailKey())).data.status == 'approved' &&
+            get(/databases/$(database)/documents/emailApprovals/$(myEmailKey())).data.email == request.auth.token.email.lower()
+          )
         );
     }
 
-    function isValidWorkspace(data) {
+    function isApprovedWorkspaceMember(workspaceId) {
+      return isVerifiedUser() &&
+        isValidId(workspaceId) &&
+        workspaceId != request.auth.uid &&
+        !isMasterAdmin() &&
+        exists(/databases/$(database)/documents/emailApprovals/$(myEmailKey())) &&
+        get(/databases/$(database)/documents/emailApprovals/$(myEmailKey())).data.status == 'approved' &&
+        get(/databases/$(database)/documents/emailApprovals/$(myEmailKey())).data.email == request.auth.token.email.lower() &&
+        ('masterWorkspaceId' in get(/databases/$(database)/documents/emailApprovals/$(myEmailKey())).data) &&
+        get(/databases/$(database)/documents/emailApprovals/$(myEmailKey())).data.masterWorkspaceId == workspaceId;
+    }
+
+    function isRootTenantOwner(workspaceId) {
+      return isApprovedEmail() &&
+        isValidId(workspaceId) &&
+        workspaceId == request.auth.uid;
+    }
+
+    function isActiveChildWorkspaceOwner(workspaceId) {
+      return isApprovedEmail() &&
+        isValidId(workspaceId) &&
+        workspaceId != request.auth.uid &&
+        exists(/databases/$(database)/documents/subMasterAccounts/$(workspaceId)) &&
+        get(/databases/$(database)/documents/subMasterAccounts/$(workspaceId)).data.status == 'active' &&
+        (
+          (
+            get(/databases/$(database)/documents/subMasterAccounts/$(workspaceId)).data.designatedEmail != '' &&
+            get(/databases/$(database)/documents/subMasterAccounts/$(workspaceId)).data.designatedEmail == request.auth.token.email.lower()
+          ) ||
+          (
+            get(/databases/$(database)/documents/subMasterAccounts/$(workspaceId)).data.designatedEmail == '' &&
+            get(/databases/$(database)/documents/subMasterAccounts/$(workspaceId)).data.parentOwnerId == request.auth.uid
+          )
+        );
+    }
+
+    function isTenantOwner(workspaceId) {
+      return isRootTenantOwner(workspaceId) ||
+        isActiveChildWorkspaceOwner(workspaceId);
+    }
+
+    function canAccessWorkspace(workspaceId) {
+      return isTenantOwner(workspaceId) ||
+        isApprovedWorkspaceMember(workspaceId);
+    }
+
+    function ownsDoc(data, workspaceId) {
+      return data.ownerId == request.auth.uid &&
+        data.workspaceId == workspaceId;
+    }
+
+    function canAccessExistingWorkspaceDoc(data, workspaceId) {
+      return data.workspaceId == workspaceId &&
+        (
+          data.ownerId == request.auth.uid ||
+          isRootTenantOwner(workspaceId) ||
+          isApprovedWorkspaceMember(workspaceId)
+        );
+    }
+
+    function ownsParentWorkspace(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.workspaceId == workspaceId &&
+        (
+          get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid ||
+          (
+            isApprovedWorkspaceMember(workspaceId) &&
+            (!('workspaceType' in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data) ||
+             get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.workspaceType == 'parent')
+          )
+        );
+    }
+
+    function isAuthorizedTrainingWorkspace(workspaceId) {
+      return canAccessWorkspace(workspaceId) &&
+        ownsParentWorkspace(workspaceId);
+    }
+
+    function isValidEmailApproval(data, emailKey) {
+      return data.keys().hasAll([
+        'emailKey',
+        'email',
+        'requesterUid',
+        'displayName',
+        'status',
+        'reviewedByEmail',
+        'reviewNote',
+        'requestedAtLabel',
+        'reviewedAtLabel',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'emailKey',
+        'email',
+        'requesterUid',
+        'displayName',
+        'status',
+        'reviewedByEmail',
+        'reviewNote',
+        'requestedAtLabel',
+        'reviewedAtLabel',
+        'masterWorkspaceId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.emailKey) &&
+      data.emailKey == emailKey &&
+      data.email is string &&
+      data.email.size() >= 5 &&
+      data.email.size() <= 128 &&
+      data.email == data.email.lower() &&
+      data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+      toEmailDocId(data.email) == emailKey &&
+      data.requesterUid is string &&
+      data.requesterUid.size() <= 128 &&
+      (data.requesterUid == '' || isValidId(data.requesterUid)) &&
+      data.displayName is string && data.displayName.size() <= 120 &&
+      data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+      data.reviewedByEmail is string && data.reviewedByEmail.size() <= 128 &&
+      data.reviewNote is string && data.reviewNote.size() <= 300 &&
+      data.requestedAtLabel is string && data.requestedAtLabel.size() <= 64 &&
+      data.reviewedAtLabel is string && data.reviewedAtLabel.size() <= 64 &&
+      (
+        !('masterWorkspaceId' in data) ||
+        (
+          data.masterWorkspaceId is string &&
+          data.masterWorkspaceId.size() <= 128 &&
+          (data.masterWorkspaceId == '' || isValidId(data.masterWorkspaceId))
+        )
+      ) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSubMasterAccount(data, childId) {
+      return data.keys().hasAll([
+        'id',
+        'parentOwnerId',
+        'parentWorkspaceId',
+        'name',
+        'designatedEmail',
+        'childPin',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'parentOwnerId',
+        'parentWorkspaceId',
+        'name',
+        'designatedEmail',
+        'childPin',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == childId &&
+      isValidId(data.parentOwnerId) &&
+      data.parentOwnerId == request.auth.uid &&
+      isValidId(data.parentWorkspaceId) &&
+      data.parentWorkspaceId == request.auth.uid &&
+      data.id != data.parentWorkspaceId &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+      data.designatedEmail is string && data.designatedEmail.size() <= 200 &&
+      (
+        data.designatedEmail == '' ||
+        (
+          data.designatedEmail.size() >= 5 &&
+          data.designatedEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+          data.designatedEmail == data.designatedEmail.lower() &&
+          data.designatedEmail != request.auth.token.email.lower()
+        )
+      ) &&
+      data.childPin is string && data.childPin.size() >= 4 && data.childPin.size() <= 20 &&
+      data.status is string && data.status in ['active', 'revoked'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data, workspaceId, expectedOwnerId) {
       return data.keys().hasAll([
         'ownerId',
+        'workspaceId',
         'challengeStartDate',
         'leaders',
         'leaderPins',
@@ -93,18 +260,38 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'ownerId',
+        'workspaceId',
         'challengeStartDate',
         'leaders',
         'leaderPins',
         'leaderMembers',
         'completedTrainees',
-        'teamEmails',
         'spreadsheetId',
         'spreadsheetTitle',
+        'workspaceType',
+        'parentWorkspaceId',
+        'childMasterName',
         'createdAt',
         'updatedAt'
       ]) &&
       isValidId(data.ownerId) &&
+      data.ownerId == expectedOwnerId &&
+      isValidId(data.workspaceId) &&
+      data.workspaceId == workspaceId &&
+      (
+        (
+          workspaceId == data.ownerId &&
+          (!('workspaceType' in data) || data.workspaceType == 'parent') &&
+          !('parentWorkspaceId' in data) &&
+          !('childMasterName' in data)
+        ) ||
+        (
+          workspaceId != data.ownerId &&
+          ('workspaceType' in data && data.workspaceType == 'child') &&
+          ('parentWorkspaceId' in data && isValidId(data.parentWorkspaceId) && data.parentWorkspaceId != workspaceId) &&
+          (!('childMasterName' in data) || (data.childMasterName is string && data.childMasterName.size() >= 1 && data.childMasterName.size() <= 100))
+        )
+      ) &&
       data.challengeStartDate is string && data.challengeStartDate.size() <= 20 &&
       data.leaders is list && data.leaders.size() <= 100 &&
       (data.leaders.size() == 0 || (data.leaders[0] is string && data.leaders[0].size() <= 100)) &&
@@ -112,31 +299,8 @@ service cloud.firestore {
       data.leaderMembers is map && data.leaderMembers.size() <= 100 &&
       data.completedTrainees is list && data.completedTrainees.size() <= 500 &&
       (data.completedTrainees.size() == 0 || (data.completedTrainees[0] is string && data.completedTrainees[0].size() <= 150)) &&
-      isValidTeamEmailsField(data) &&
       (!('spreadsheetId' in data) || (data.spreadsheetId is string && data.spreadsheetId.size() <= 200)) &&
       (!('spreadsheetTitle' in data) || (data.spreadsheetTitle is string && data.spreadsheetTitle.size() <= 200)) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
-    function isValidAuthorizedMember(data) {
-      return data.keys().hasAll([
-        'email',
-        'label',
-        'addedByUid',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'email',
-        'label',
-        'addedByUid',
-        'createdAt',
-        'updatedAt'
-      ]) &&
-      data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
-      data.label is string && data.label.size() >= 1 && data.label.size() <= 100 &&
-      isValidId(data.addedByUid) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -158,10 +322,11 @@ service cloud.firestore {
       return zone in ['Done', 'Pending'];
     }
 
-    function isValidProspectRecord(data) {
+    function isValidProspectRecord(data, workspaceId, expectedOwnerId) {
       return data.keys().hasAll([
         'id',
         'ownerId',
+        'workspaceId',
         'leader',
         'name',
         'phone',
@@ -186,13 +351,14 @@ service cloud.firestore {
         'dateKey',
         'connectupAt',
         'slotNumber',
-        'teamEmails',
         'createdAt',
         'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.ownerId) &&
-      (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+      data.ownerId == expectedOwnerId &&
+      isValidId(data.workspaceId) &&
+      data.workspaceId == workspaceId &&
       data.leader is string && data.leader.size() >= 1 && data.leader.size() <= 100 &&
       (!('member' in data) || (data.member is string && data.member.size() <= 100)) &&
       data.name is string && data.name.size() <= 200 &&
@@ -203,15 +369,15 @@ service cloud.firestore {
       data.dateKey is string && data.dateKey.size() <= 32 &&
       (!('connectupAt' in data) || (data.connectupAt is string && data.connectupAt.size() <= 64)) &&
       (!('slotNumber' in data) || (data.slotNumber is number && data.slotNumber >= 1 && data.slotNumber <= 500)) &&
-      isValidTeamEmailsField(data) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
-    function isValidDailyLogRecord(data) {
+    function isValidDailyLogRecord(data, workspaceId, expectedOwnerId) {
       return data.keys().hasAll([
         'id',
         'ownerId',
+        'workspaceId',
         'leader',
         'date',
         'callsDone',
@@ -237,13 +403,14 @@ service cloud.firestore {
         'signups',
         'note',
         'createdAtLabel',
-        'teamEmails',
         'createdAt',
         'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.ownerId) &&
-      (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+      data.ownerId == expectedOwnerId &&
+      isValidId(data.workspaceId) &&
+      data.workspaceId == workspaceId &&
       data.leader is string && data.leader.size() >= 1 && data.leader.size() <= 100 &&
       (!('member' in data) || (data.member is string && data.member.size() <= 100)) &&
       data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
@@ -254,16 +421,26 @@ service cloud.firestore {
       data.signups is number && data.signups >= 0 && data.signups <= 100000 &&
       data.note is string && data.note.size() <= 1000 &&
       data.createdAtLabel is string && data.createdAtLabel.size() <= 64 &&
-      isValidTeamEmailsField(data) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
-    function isValidTrainingRecordDoc(data) {
+    function isValidTrainingHistoryItem(item) {
+      return item is map &&
+        item.keys().hasAll(['trainingName', 'completedAt']) &&
+        item.keys().hasOnly(['trainingName', 'completedAt', 'date', 'trainerName']) &&
+        item.trainingName is string && item.trainingName.size() >= 1 && item.trainingName.size() <= 150 &&
+        (item.completedAt is timestamp || (item.completedAt is string && item.completedAt.size() >= 1 && item.completedAt.size() <= 64)) &&
+        (!('date' in item) || (item.date is string && item.date.size() <= 64)) &&
+        (!('trainerName' in item) || (item.trainerName is string && item.trainerName.size() <= 100));
+    }
+
+    function isValidTrainingRecordDoc(data, workspaceId, expectedOwnerId) {
       return data.keys().hasAll([
         'traineeName',
         'ownerId',
-        'log',
+        'workspaceId',
+        'trainingHistory',
         'c1',
         'c2',
         'createdAt',
@@ -273,20 +450,29 @@ service cloud.firestore {
         'traineeName',
         'ownerId',
         'workspaceId',
-        'log',
+        'trainingHistory',
+        'trainerNames',
         'c1',
         'c2',
-        'teamEmails',
         'createdAt',
         'updatedAt'
       ]) &&
       data.traineeName is string && data.traineeName.size() >= 1 && data.traineeName.size() <= 150 &&
       isValidId(data.ownerId) &&
-      (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
-      data.log is map && data.log.size() <= 50 &&
+      data.ownerId == expectedOwnerId &&
+      isValidId(data.workspaceId) &&
+      data.workspaceId == workspaceId &&
+      data.trainingHistory is list && data.trainingHistory.size() <= 200 &&
+      (
+        data.trainingHistory.size() == 0 ||
+        (
+          isValidTrainingHistoryItem(data.trainingHistory[0]) &&
+          isValidTrainingHistoryItem(data.trainingHistory[data.trainingHistory.size() - 1])
+        )
+      ) &&
+      (!('trainerNames' in data) || (data.trainerNames is map && data.trainerNames.size() <= 50)) &&
       data.c1 is map && data.c1.size() <= 100 &&
       data.c2 is map && data.c2.size() <= 100 &&
-      isValidTeamEmailsField(data) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -295,10 +481,11 @@ service cloud.firestore {
       return status in ['Absent', 'Present'];
     }
 
-    function isValidMemberAttendanceRecord(data) {
+    function isValidMemberAttendanceRecord(data, workspaceId, expectedOwnerId) {
       return data.keys().hasAll([
         'id',
         'ownerId',
+        'workspaceId',
         'leader',
         'memberName',
         'date',
@@ -317,293 +504,400 @@ service cloud.firestore {
         'status',
         'note',
         'markedAt',
-        'teamEmails',
         'createdAt',
         'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.ownerId) &&
-      (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+      data.ownerId == expectedOwnerId &&
+      isValidId(data.workspaceId) &&
+      data.workspaceId == workspaceId &&
       data.leader is string && data.leader.size() >= 1 && data.leader.size() <= 100 &&
       data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 100 &&
       data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
       data.status is string && isValidMemberAttendanceStatus(data.status) &&
       (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
       data.markedAt is string && data.markedAt.size() <= 64 &&
-      isValidTeamEmailsField(data) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
-    function isEmailSharedSubcollectionDoc() {
-      return isVerifiedUser() &&
-        'teamEmails' in existing() &&
-        existing().teamEmails is list &&
-        request.auth.token.email.lower() in existing().teamEmails;
-    }
-
-    function isSubcollectionListAllowed(workspaceId) {
-      return isVerifiedUser() && (
-        isBootstrappedAdmin() ||
-        existing().ownerId == request.auth.uid ||
-        isEmailSharedSubcollectionDoc() ||
-        isAuthorizedTeamMember(workspaceId)
-      );
-    }
-
-    match /workspaces/{workspaceId} {
-      allow get: if isVerifiedUser() && isValidId(workspaceId) && (
-        isBootstrappedAdmin() ||
-        existing().ownerId == request.auth.uid ||
-        isAuthorizedTeamMember(workspaceId)
-      );
-      allow list: if isVerifiedUser() && (
-        isBootstrappedAdmin() ||
-        existing().ownerId == request.auth.uid ||
+    // Master Leader Email Approval Workflow (strictly gates all workspace Firestore sync)
+    match /emailApprovals/{emailKey} {
+      allow get: if isVerifiedUser() &&
+        isValidId(emailKey) &&
         (
-          'teamEmails' in existing() &&
-          existing().teamEmails is list &&
-          request.auth.token.email.lower() in existing().teamEmails
-        )
-      );
+          isMasterAdmin() ||
+          (
+            emailKey == myEmailKey() &&
+            (resource == null || existing().email == request.auth.token.email.lower())
+          )
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          isMasterAdmin() ||
+          existing().email == request.auth.token.email.lower()
+        );
       allow create: if isVerifiedUser() &&
-        isValidId(workspaceId) &&
-        isValidWorkspace(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+        isValidId(emailKey) &&
+        isValidEmailApproval(incoming(), emailKey) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (workspaceId == request.auth.uid || (workspaceId == 'pukhraj-team' && isBootstrappedAdmin()));
+        (
+          (
+            isMasterAdmin() &&
+            incoming().status in ['approved', 'rejected'] &&
+            incoming().reviewedByEmail == request.auth.token.email.lower() &&
+            (
+              (incoming().status == 'rejected' && (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == '')) ||
+              (incoming().status == 'approved' && (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == '' || incoming().masterWorkspaceId == request.auth.uid))
+            )
+          ) ||
+          (
+            emailKey == myEmailKey() &&
+            incoming().email == request.auth.token.email.lower() &&
+            (incoming().requesterUid == '' || incoming().requesterUid == request.auth.uid) &&
+            incoming().status == 'pending' &&
+            incoming().reviewedByEmail == '' &&
+            incoming().reviewedAtLabel == '' &&
+            (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == '')
+          )
+        );
       allow update: if isVerifiedUser() &&
-        isValidId(workspaceId) &&
-        isValidWorkspace(incoming()) &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
+        isValidId(emailKey) &&
+        isValidEmailApproval(incoming(), emailKey) &&
+        incoming().emailKey == emailKey &&
+        incoming().email == existing().email &&
+        (!('requesterUid' in existing()) || existing().requesterUid == '' || incoming().requesterUid == existing().requesterUid) &&
+        (('createdAt' in existing() && incoming().createdAt == existing().createdAt) || (!('createdAt' in existing()) && incoming().createdAt == request.time)) &&
         incoming().updatedAt == request.time &&
         (
           (
-            isWorkspaceOwner(workspaceId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'challengeStartDate',
-              'leaders',
-              'leaderPins',
-              'leaderMembers',
-              'completedTrainees',
-              'teamEmails',
-              'spreadsheetId',
-              'spreadsheetTitle',
-              'updatedAt'
-            ])
+            isMasterAdmin() &&
+            incoming().reviewedByEmail == request.auth.token.email.lower() &&
+            (
+              (incoming().status == 'rejected' && (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == '')) ||
+              (incoming().status == 'approved' && (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == '' || incoming().masterWorkspaceId == request.auth.uid)) ||
+              (incoming().status == 'pending' && (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == ''))
+            ) &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'emailKey',
+                'requesterUid',
+                'displayName',
+                'requestedAtLabel',
+                'status',
+                'reviewedByEmail',
+                'reviewNote',
+                'reviewedAtLabel',
+                'masterWorkspaceId',
+                'updatedAt'
+              ]) ||
+              (
+                !('createdAt' in existing()) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'emailKey',
+                  'requesterUid',
+                  'displayName',
+                  'requestedAtLabel',
+                  'status',
+                  'reviewedByEmail',
+                  'reviewNote',
+                  'reviewedAtLabel',
+                  'masterWorkspaceId',
+                  'createdAt',
+                  'updatedAt'
+                ])
+              )
+            )
           ) ||
           (
-            isAuthorizedTeamMember(workspaceId) &&
+            emailKey == myEmailKey() &&
+            existing().email == request.auth.token.email.lower() &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            'createdAt' in existing() &&
+            (incoming().requesterUid == '' || incoming().requesterUid == request.auth.uid) &&
+            incoming().reviewedByEmail == '' &&
+            incoming().reviewedAtLabel == '' &&
+            incoming().reviewNote == existing().reviewNote &&
+            (!('masterWorkspaceId' in incoming()) || incoming().masterWorkspaceId == '') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'challengeStartDate',
-              'leaders',
-              'leaderMembers',
-              'completedTrainees',
-              'spreadsheetId',
-              'spreadsheetTitle',
+              'requesterUid',
+              'displayName',
+              'requestedAtLabel',
               'updatedAt'
             ])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(workspaceId) && (
-        isBootstrappedAdmin() || existing().ownerId == request.auth.uid
-      );
+      allow delete: if isMasterAdmin() &&
+        isValidId(emailKey);
+    }
 
-      match /authorizedMembers/{memberKey} {
-        allow get: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberKey) && (
-          isWorkspaceOwner(workspaceId) ||
-          memberKey == emailToKey(request.auth.token.email)
+    // Parent-Master-managed Child Master directory (metadata only, zero child operational data)
+    match /subMasterAccounts/{childId} {
+      allow get: if isApprovedEmail() &&
+        isValidId(childId) &&
+        existing() != null &&
+        (
+          existing().parentOwnerId == request.auth.uid ||
+          (
+            existing().status == 'active' &&
+            existing().designatedEmail == request.auth.token.email.lower()
+          )
         );
-        allow list: if isVerifiedUser() && (
-          isWorkspaceOwner(workspaceId) ||
-          existing().email == request.auth.token.email.lower()
+      allow list: if isApprovedEmail() &&
+        existing().parentOwnerId == request.auth.uid;
+      allow list: if isApprovedEmail() &&
+        existing().status == 'active' &&
+        existing().designatedEmail == request.auth.token.email.lower();
+      allow create: if isApprovedEmail() &&
+        isValidId(childId) &&
+        isValidSubMasterAccount(incoming(), childId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/workspaces/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/workspaces/$(request.auth.uid)).data.ownerId == request.auth.uid;
+      allow update: if isApprovedEmail() &&
+        isValidId(childId) &&
+        isValidSubMasterAccount(incoming(), childId) &&
+        existing().parentOwnerId == request.auth.uid &&
+        incoming().id == existing().id &&
+        incoming().parentOwnerId == existing().parentOwnerId &&
+        incoming().parentWorkspaceId == existing().parentWorkspaceId &&
+        incoming().designatedEmail == existing().designatedEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'childPin',
+          'status',
+          'updatedAt'
+        ]);
+      allow delete: if isApprovedEmail() &&
+        isValidId(childId) &&
+        existing().parentOwnerId == request.auth.uid;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if canAccessWorkspace(workspaceId) &&
+        (
+          resource == null ||
+          (
+            canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+            (
+              existing().ownerId == request.auth.uid ||
+              (!('workspaceType' in existing()) || existing().workspaceType == 'parent')
+            )
+          )
         );
-        allow create: if isVerifiedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(memberKey) &&
-          isValidAuthorizedMember(incoming()) &&
-          incoming().addedByUid == request.auth.uid &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          isWorkspaceOwner(workspaceId) &&
-          memberKey == emailToKey(incoming().email);
-        allow update: if isVerifiedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(memberKey) &&
-          isValidAuthorizedMember(incoming()) &&
-          isWorkspaceOwner(workspaceId) &&
-          incoming().email == existing().email &&
-          incoming().addedByUid == existing().addedByUid &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'label',
-            'updatedAt'
-          ]);
-        allow delete: if isVerifiedUser() &&
-          isValidId(workspaceId) &&
-          isValidId(memberKey) &&
-          isWorkspaceOwner(workspaceId);
-      }
+      allow list: if isApprovedEmail() &&
+        existing().ownerId == request.auth.uid &&
+        existing().workspaceId == request.auth.uid;
+      allow list: if isApprovedWorkspaceMember(existing().workspaceId);
+      allow create: if isTenantOwner(workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId, request.auth.uid) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().workspaceId == workspaceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if canAccessWorkspace(workspaceId) &&
+        canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+        isValidWorkspace(incoming(), workspaceId, existing().ownerId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'challengeStartDate',
+          'leaders',
+          'leaderPins',
+          'leaderMembers',
+          'completedTrainees',
+          'spreadsheetId',
+          'spreadsheetTitle',
+          'updatedAt'
+        ]);
+      allow delete: if isTenantOwner(workspaceId) &&
+        ownsDoc(existing(), workspaceId);
 
       match /prospects/{prospectId} {
-        allow get: if isValidId(workspaceId) && isValidId(prospectId) && isWorkspaceMember(workspaceId);
-        allow list: if isSubcollectionListAllowed(workspaceId);
-        allow create: if isValidId(workspaceId) &&
+        allow get: if canAccessWorkspace(workspaceId) &&
           isValidId(prospectId) &&
-          isValidProspectRecord(incoming()) &&
+          (resource == null || (canAccessExistingWorkspaceDoc(existing(), workspaceId) && ownsParentWorkspace(workspaceId)));
+        allow list: if canAccessWorkspace(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId);
+        allow create: if canAccessWorkspace(workspaceId) &&
+          isValidId(prospectId) &&
+          isValidProspectRecord(incoming(), workspaceId, request.auth.uid) &&
           incoming().id == prospectId &&
           incoming().ownerId == request.auth.uid &&
+          incoming().workspaceId == workspaceId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWorkspaceMember(workspaceId) &&
-          isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isValidId(workspaceId) &&
+          ownsParentWorkspace(workspaceId);
+        allow update: if canAccessWorkspace(workspaceId) &&
           isValidId(prospectId) &&
-          isValidProspectRecord(incoming()) &&
-          isWorkspaceMember(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          isValidProspectRecord(incoming(), workspaceId, existing().ownerId) &&
           incoming().id == existing().id &&
           incoming().ownerId == existing().ownerId &&
+          incoming().workspaceId == existing().workspaceId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (
-            (
-              isWorkspaceOwner(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'leader', 'member', 'name', 'phone',
-                'zone', 'stage', 'note', 'dateKey', 'connectupAt',
-                'slotNumber', 'teamEmails', 'updatedAt'
-              ])
-            ) ||
-            (
-              isAuthorizedTeamMember(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'leader', 'member', 'name', 'phone',
-                'zone', 'stage', 'note', 'dateKey', 'connectupAt',
-                'slotNumber', 'updatedAt'
-              ])
-            )
-          );
-        // डिलीट सिर्फ़ Admin/Owner ही कर सकेगा
-        allow delete: if isValidId(workspaceId) && isValidId(prospectId) && isWorkspaceOwner(workspaceId);
+          ownsParentWorkspace(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'leader',
+            'member',
+            'name',
+            'phone',
+            'zone',
+            'stage',
+            'note',
+            'dateKey',
+            'connectupAt',
+            'slotNumber',
+            'updatedAt'
+          ]);
+        allow delete: if canAccessWorkspace(workspaceId) &&
+          isValidId(prospectId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          ownsParentWorkspace(workspaceId);
       }
 
       match /dailyLogs/{logId} {
-        allow get: if isValidId(workspaceId) && isValidId(logId) && isWorkspaceMember(workspaceId);
-        allow list: if isSubcollectionListAllowed(workspaceId);
-        allow create: if isValidId(workspaceId) &&
+        allow get: if canAccessWorkspace(workspaceId) &&
           isValidId(logId) &&
-          isValidDailyLogRecord(incoming()) &&
+          (resource == null || (canAccessExistingWorkspaceDoc(existing(), workspaceId) && ownsParentWorkspace(workspaceId)));
+        allow list: if canAccessWorkspace(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId);
+        allow create: if canAccessWorkspace(workspaceId) &&
+          isValidId(logId) &&
+          isValidDailyLogRecord(incoming(), workspaceId, request.auth.uid) &&
           incoming().id == logId &&
           incoming().ownerId == request.auth.uid &&
+          incoming().workspaceId == workspaceId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWorkspaceMember(workspaceId) &&
-          isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isValidId(workspaceId) &&
+          ownsParentWorkspace(workspaceId);
+        allow update: if canAccessWorkspace(workspaceId) &&
           isValidId(logId) &&
-          isValidDailyLogRecord(incoming()) &&
-          isWorkspaceMember(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          isValidDailyLogRecord(incoming(), workspaceId, existing().ownerId) &&
           incoming().id == existing().id &&
           incoming().ownerId == existing().ownerId &&
+          incoming().workspaceId == existing().workspaceId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (
-            (
-              isWorkspaceOwner(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'leader', 'member', 'date', 'callsDone',
-                'infoGiven', 'detailGiven', 'plansShown', 'signups',
-                'note', 'createdAtLabel', 'teamEmails', 'updatedAt'
-              ])
-            ) ||
-            (
-              isAuthorizedTeamMember(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'leader', 'member', 'date', 'callsDone',
-                'infoGiven', 'detailGiven', 'plansShown', 'signups',
-                'note', 'createdAtLabel', 'updatedAt'
-              ])
-            )
-          );
-        allow delete: if isValidId(workspaceId) && isValidId(logId) && isWorkspaceOwner(workspaceId);
+          ownsParentWorkspace(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'leader',
+            'member',
+            'date',
+            'callsDone',
+            'infoGiven',
+            'detailGiven',
+            'plansShown',
+            'signups',
+            'note',
+            'createdAtLabel',
+            'updatedAt'
+          ]);
+        allow delete: if canAccessWorkspace(workspaceId) &&
+          isValidId(logId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          ownsParentWorkspace(workspaceId);
       }
 
       match /trainingRecords/{traineeId} {
-        allow get: if isValidId(workspaceId) && isValidId(traineeId) && isWorkspaceMember(workspaceId);
-        allow list: if isSubcollectionListAllowed(workspaceId);
-        allow create: if isValidId(workspaceId) &&
+        allow get: if canAccessWorkspace(workspaceId) &&
           isValidId(traineeId) &&
-          isValidTrainingRecordDoc(incoming()) &&
+          (resource == null || (canAccessExistingWorkspaceDoc(existing(), workspaceId) && ownsParentWorkspace(workspaceId)));
+        allow list: if isAuthorizedTrainingWorkspace(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId);
+        allow create: if canAccessWorkspace(workspaceId) &&
+          isValidId(traineeId) &&
+          isValidTrainingRecordDoc(incoming(), workspaceId, request.auth.uid) &&
           incoming().ownerId == request.auth.uid &&
+          incoming().workspaceId == workspaceId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWorkspaceMember(workspaceId) &&
-          isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isValidId(workspaceId) &&
+          ownsParentWorkspace(workspaceId);
+        allow update: if canAccessWorkspace(workspaceId) &&
           isValidId(traineeId) &&
-          isValidTrainingRecordDoc(incoming()) &&
-          isWorkspaceMember(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          isValidTrainingRecordDoc(incoming(), workspaceId, existing().ownerId) &&
           incoming().traineeName == existing().traineeName &&
           incoming().ownerId == existing().ownerId &&
+          incoming().workspaceId == existing().workspaceId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          ownsParentWorkspace(workspaceId) &&
           (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'trainingHistory',
+              'trainerNames',
+              'c1',
+              'c2',
+              'updatedAt'
+            ]) ||
             (
-              isWorkspaceOwner(workspaceId) &&
+              'log' in existing() &&
+              !('log' in incoming()) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'log', 'c1', 'c2', 'teamEmails', 'updatedAt'
-              ])
-            ) ||
-            (
-              isAuthorizedTeamMember(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'log', 'c1', 'c2', 'updatedAt'
+                'trainingHistory',
+                'trainerNames',
+                'c1',
+                'c2',
+                'log',
+                'updatedAt'
               ])
             )
           );
-        allow delete: if isValidId(workspaceId) && isValidId(traineeId) && isWorkspaceOwner(workspaceId);
+        allow delete: if canAccessWorkspace(workspaceId) &&
+          isValidId(traineeId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          ownsParentWorkspace(workspaceId);
       }
 
       match /memberAttendance/{attendanceId} {
-        allow get: if isValidId(workspaceId) && isValidId(attendanceId) && isWorkspaceMember(workspaceId);
-        allow list: if isSubcollectionListAllowed(workspaceId);
-        allow create: if isValidId(workspaceId) &&
+        allow get: if canAccessWorkspace(workspaceId) &&
           isValidId(attendanceId) &&
-          isValidMemberAttendanceRecord(incoming()) &&
+          (resource == null || (canAccessExistingWorkspaceDoc(existing(), workspaceId) && ownsParentWorkspace(workspaceId)));
+        allow list: if canAccessWorkspace(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId);
+        allow create: if canAccessWorkspace(workspaceId) &&
+          isValidId(attendanceId) &&
+          isValidMemberAttendanceRecord(incoming(), workspaceId, request.auth.uid) &&
           incoming().id == attendanceId &&
           incoming().ownerId == request.auth.uid &&
+          incoming().workspaceId == workspaceId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          isWorkspaceMember(workspaceId) &&
-          isAuthorizedTeamEmailsOnCreate(workspaceId, incoming());
-        allow update: if isValidId(workspaceId) &&
+          ownsParentWorkspace(workspaceId);
+        allow update: if canAccessWorkspace(workspaceId) &&
           isValidId(attendanceId) &&
-          isValidMemberAttendanceRecord(incoming()) &&
-          isWorkspaceMember(workspaceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          isValidMemberAttendanceRecord(incoming(), workspaceId, existing().ownerId) &&
           incoming().id == existing().id &&
           incoming().ownerId == existing().ownerId &&
+          incoming().workspaceId == existing().workspaceId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (
-            (
-              isWorkspaceOwner(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'leader', 'memberName', 'date', 'status',
-                'note', 'markedAt', 'teamEmails', 'updatedAt'
-              ])
-            ) ||
-            (
-              isAuthorizedTeamMember(workspaceId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'workspaceId', 'leader', 'memberName', 'date', 'status',
-                'note', 'markedAt', 'updatedAt'
-              ])
-            )
-          );
-        allow delete: if isValidId(workspaceId) && isValidId(attendanceId) && isWorkspaceOwner(workspaceId);
+          ownsParentWorkspace(workspaceId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'leader',
+            'memberName',
+            'date',
+            'status',
+            'note',
+            'markedAt',
+            'updatedAt'
+          ]);
+        allow delete: if canAccessWorkspace(workspaceId) &&
+          isValidId(attendanceId) &&
+          canAccessExistingWorkspaceDoc(existing(), workspaceId) &&
+          ownsParentWorkspace(workspaceId);
       }
     }
   }

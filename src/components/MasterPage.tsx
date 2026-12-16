@@ -9,18 +9,26 @@ import {
   UserPlus,
   Plus,
   HardDrive,
-  ShieldCheck,
-  MailCheck,
+  Shield,
+  LogOut,
+  Lock,
+  ArrowRightLeft,
+  Check,
+  Clock,
+  Mail,
+  ShieldAlert,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
-  AuthorizedMemberEntry,
   DailyActivityLog,
+  EmailApprovalRecord,
   Lang,
   MemberAttendanceRecord,
   Prospect,
+  SubMasterAccount,
 } from '../types/app';
-import { getLocalDateKey } from '../data/constants';
+import { MASTER_ADMIN_EMAIL, getLocalDateKey } from '../data/constants';
 
 interface MasterPageProps {
   lang: Lang;
@@ -31,10 +39,29 @@ interface MasterPageProps {
   spreadsheetId: string;
   canSyncSheets: boolean;
   isSyncing: boolean;
-  isWorkspaceAdmin?: boolean;
-  authorizedMembers?: AuthorizedMemberEntry[];
-  onAuthorizeTeamMember?: (email: string, label?: string) => Promise<boolean>;
-  onRevokeTeamMember?: (email: string) => Promise<boolean>;
+  isChildMasterMode?: boolean;
+  activeChildMasterName?: string;
+  isEmailIsolatedChild?: boolean;
+  subMasters?: SubMasterAccount[];
+  isCloudSignedIn?: boolean;
+  isMasterEmailAdmin?: boolean;
+  userEmail?: string | null;
+  emailApprovals?: EmailApprovalRecord[];
+  onApproveEmail?: (input: {
+    email: string;
+    requesterUid?: string;
+    displayName?: string;
+    reviewNote?: string;
+    masterWorkspaceId?: string;
+  }) => Promise<boolean>;
+  onRejectEmail?: (input: {
+    email: string;
+    requesterUid?: string;
+    displayName?: string;
+    reviewNote?: string;
+  }) => Promise<boolean>;
+  onDeleteEmailApproval?: (emailKey: string) => void;
+  onSignInMasterGoogle?: () => void;
   onOpenLeader: (leader: string) => void;
   onOpenTraining: () => void;
   onOpenDrive: () => void;
@@ -43,6 +70,17 @@ interface MasterPageProps {
   onToast: (msgHi: string, msgEn: string) => void;
   onAddLeader: (name: string, customPin?: string) => void;
   onDeleteLeader?: (leader: string) => void;
+  onClearAllLeaders?: () => void;
+  onRegisterChildMaster?: (input: {
+    name: string;
+    designatedEmail?: string;
+    childPin: string;
+  }) => Promise<unknown>;
+  onToggleChildMasterStatus?: (childId: string) => void;
+  onDeleteChildMaster?: (childId: string) => void;
+  onSwitchToChildWorkspace?: (child: SubMasterAccount) => void;
+  onExitChildWorkspace?: () => void;
+  onLockMaster?: () => void;
 }
 
 interface StageCounts {
@@ -73,10 +111,18 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
     spreadsheetId,
     canSyncSheets,
     isSyncing,
-    isWorkspaceAdmin = false,
-    authorizedMembers = [],
-    onAuthorizeTeamMember,
-    onRevokeTeamMember,
+    isChildMasterMode = false,
+    activeChildMasterName = '',
+    isEmailIsolatedChild = false,
+    subMasters = [],
+    isCloudSignedIn = false,
+    isMasterEmailAdmin = false,
+    userEmail = null,
+    emailApprovals = [],
+    onApproveEmail,
+    onRejectEmail,
+    onDeleteEmailApproval,
+    onSignInMasterGoogle,
     onOpenLeader,
     onOpenTraining,
     onOpenDrive,
@@ -85,16 +131,30 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
     onToast,
     onAddLeader,
     onDeleteLeader,
+    onClearAllLeaders,
+    onRegisterChildMaster,
+    onToggleChildMasterStatus,
+    onDeleteChildMaster,
+    onSwitchToChildWorkspace,
+    onExitChildWorkspace,
+    onLockMaster,
   }) => {
     const isHi = lang === 'hi';
     const [masterDate, setMasterDate] = useState(getLocalDateKey());
     const [newLeaderName, setNewLeaderName] = useState('');
     const [newLeaderPin, setNewLeaderPin] = useState('');
+    const [childName, setChildName] = useState('');
+    const [childPin, setChildPin] = useState('');
+    const [childEmail, setChildEmail] = useState('');
+    const [isCreatingChild, setIsCreatingChild] = useState(false);
 
-    // Admin team email access form
-    const [teamEmailDraft, setTeamEmailDraft] = useState('');
-    const [teamLabelDraft, setTeamLabelDraft] = useState('');
-    const [isSavingMemberEmail, setIsSavingMemberEmail] = useState(false);
+    // Email Approval Dashboard UI state
+    const [approvalFilter, setApprovalFilter] = useState<
+      'pending' | 'approved' | 'rejected' | 'all'
+    >('pending');
+    const [manualApproveEmail, setManualApproveEmail] = useState('');
+    const [manualApproveNote, setManualApproveNote] = useState('');
+    const [isSubmittingApproval, setIsSubmittingApproval] = useState(false);
 
     // Team Present count filter inside Leader-wise Funnel Summary
     const [attDateFilter, setAttDateFilter] = useState(getLocalDateKey());
@@ -109,25 +169,86 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
       setNewLeaderPin('');
     };
 
-    const handleAuthorizeSubmit = async (e: React.FormEvent) => {
+    const handleRegisterChildSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (!onAuthorizeTeamMember || !teamEmailDraft.trim() || isSavingMemberEmail) {
-        return;
-      }
-      setIsSavingMemberEmail(true);
+      if (!onRegisterChildMaster || isCreatingChild) return;
+      setIsCreatingChild(true);
       try {
-        const ok = await onAuthorizeTeamMember(
-          teamEmailDraft.trim(),
-          teamLabelDraft.trim() || undefined
-        );
-        if (ok) {
-          setTeamEmailDraft('');
-          setTeamLabelDraft('');
+        const res = await onRegisterChildMaster({
+          name: childName,
+          childPin,
+          designatedEmail: childEmail,
+        });
+        if (res) {
+          setChildName('');
+          setChildPin('');
+          setChildEmail('');
         }
       } finally {
-        setIsSavingMemberEmail(false);
+        setIsCreatingChild(false);
       }
     };
+
+    const handleManualPreApproveSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!onApproveEmail || isSubmittingApproval) return;
+      const cleanEmail = manualApproveEmail.trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        onToast(
+          'कृपया मान्य Google ईमेल पता दर्ज करें',
+          'Please enter a valid Google email address'
+        );
+        return;
+      }
+      setIsSubmittingApproval(true);
+      try {
+        const ok = await onApproveEmail({
+          email: cleanEmail,
+          reviewNote: manualApproveNote.trim() || 'Pre-approved by Master Leader',
+        });
+        if (ok) {
+          setManualApproveEmail('');
+          setManualApproveNote('');
+        }
+      } finally {
+        setIsSubmittingApproval(false);
+      }
+    };
+
+    const approvalCounts = useMemo(() => {
+      let pending = 0;
+      let approved = 0;
+      let rejected = 0;
+      for (const rec of emailApprovals) {
+        if (rec.status === 'pending') pending += 1;
+        else if (rec.status === 'approved') approved += 1;
+        else if (rec.status === 'rejected') rejected += 1;
+      }
+      return { pending, approved, rejected, all: emailApprovals.length };
+    }, [emailApprovals]);
+
+    const filteredApprovals = useMemo(() => {
+      if (approvalFilter === 'all') return emailApprovals;
+      return emailApprovals.filter((r) => r.status === approvalFilter);
+    }, [emailApprovals, approvalFilter]);
+
+    const approvalStatusByEmail = useMemo(() => {
+      const map: Record<string, EmailApprovalRecord['status']> = {};
+      for (const rec of emailApprovals) {
+        map[rec.email.toLowerCase()] = rec.status;
+      }
+      return map;
+    }, [emailApprovals]);
+
+    const isolatedChildEmailSet = useMemo(() => {
+      const set = new Set<string>();
+      for (const s of subMasters) {
+        if (s.designatedEmail) {
+          set.add(s.designatedEmail.trim().toLowerCase());
+        }
+      }
+      return set;
+    }, [subMasters]);
 
     const presentCountByLeader = useMemo(() => {
       const map: Record<string, number> = {};
@@ -395,12 +516,18 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
         <div className="flex flex-col gap-4 rounded-xl border border-amber-200 bg-[#fffdf2] p-6 shadow-sm md:flex-row md:items-center md:justify-between">
           <div>
             <p className="text-xs font-semibold tracking-wider text-amber-800">
-              MASTER CONTROL CENTER · ADMIN VIEW
+              {isChildMasterMode
+                ? 'CHILD MASTER PORTAL · ISOLATED WORKSPACE'
+                : 'MASTER CONTROL CENTER · PARENT ADMIN'}
             </p>
             <h2 className="mt-1 text-xl font-bold text-stone-950 md:text-2xl">
-              {isHi
-                ? 'Master Page — सभी लीडर्स का संपूर्ण डेटा'
-                : 'Master Page — All Leaders Data'}
+              {isChildMasterMode
+                ? isHi
+                  ? `Child Master: ${activeChildMasterName} — पृथक डेटा`
+                  : `Child Master: ${activeChildMasterName} — Isolated Workspace`
+                : isHi
+                  ? 'Master Page — सभी लीडर्स का संपूर्ण डेटा'
+                  : 'Master Page — All Leaders Data'}
             </h2>
           </div>
 
@@ -467,6 +594,28 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
               <Download className="h-4 w-4" />
               <span>{isHi ? 'सभी एंट्री CSV' : 'All Entries CSV'}</span>
             </button>
+
+            {isChildMasterMode && !isEmailIsolatedChild && onExitChildWorkspace ? (
+              <button
+                type="button"
+                onClick={onExitChildWorkspace}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>{isHi ? 'Child Master से बाहर जाएं' : 'Exit Child Master'}</span>
+              </button>
+            ) : (
+              onLockMaster && (
+                <button
+                  type="button"
+                  onClick={onLockMaster}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-stone-800 transition-colors hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>{isHi ? 'लॉगआउट' : 'Logout'}</span>
+                </button>
+              )
+            )}
           </div>
         </div>
 
@@ -521,97 +670,545 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
                 <Plus className="h-4 w-4" />
                 <span>{isHi ? 'लीडर जोड़ें' : 'Add Leader'}</span>
               </button>
+              {onClearAllLeaders && leaders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearAllLeaders}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0 sm:text-sm"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>{isHi ? 'सभी लीडर हटाएं' : 'Clear All'}</span>
+                </button>
+              )}
             </div>
           </div>
         </form>
 
-        {/* Admin-Only Verified Team Email Access Control */}
-        {isWorkspaceAdmin && onAuthorizeTeamMember && onRevokeTeamMember && (
-          <div className="rounded-xl border border-emerald-300 bg-[#fffdf2] p-5 shadow-sm space-y-4">
-            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        {/* Email Approval Dashboard (Master Leader Review Gate) */}
+        {!isChildMasterMode && (
+          <div className="rounded-xl border border-amber-300 bg-[#fffdf2] p-5 shadow-sm">
+            <div className="flex flex-col gap-3 border-b border-amber-200 pb-4 md:flex-row md:items-center md:justify-between">
               <div className="flex items-start gap-2.5">
-                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+                <UserCheck className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
                 <div>
-                  <h3 className="text-sm font-bold text-stone-900">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-stone-950">
+                      {isHi
+                        ? 'Email Approval Dashboard — Master Leader Review'
+                        : 'Email Approval Dashboard — Master Leader Review'}
+                    </h3>
+                    {isMasterEmailAdmin && approvalCounts.pending > 0 && (
+                      <span className="rounded bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-stone-950">
+                        {approvalCounts.pending}{' '}
+                        {isHi ? 'लंबित' : 'Pending'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-stone-600">
                     {isHi
-                      ? 'सत्यापित टीम ईमेल एक्सेस (Verified Google Email Access)'
-                      : 'Verified Team Email Access (RBAC)'}
+                      ? 'नए Google साइन-इन ईमेल स्वचालित रूप से Pending रहते हैं। जब तक Master Leader यहाँ से ईमेल स्वीकृत नहीं करते, Firestore सिंक पूरी तरह बंद रहता है।'
+                      : 'New Google logins land in Pending state. Firestore sync stays strictly disabled until Master Leader approves the email here.'}
+                  </p>
+                </div>
+              </div>
+
+              {isMasterEmailAdmin && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      {
+                        key: 'pending',
+                        labelHi: `लंबित (${approvalCounts.pending})`,
+                        labelEn: `Pending (${approvalCounts.pending})`,
+                      },
+                      {
+                        key: 'approved',
+                        labelHi: `स्वीकृत (${approvalCounts.approved})`,
+                        labelEn: `Approved (${approvalCounts.approved})`,
+                      },
+                      {
+                        key: 'rejected',
+                        labelHi: `अस्वीकृत (${approvalCounts.rejected})`,
+                        labelEn: `Rejected (${approvalCounts.rejected})`,
+                      },
+                      {
+                        key: 'all',
+                        labelHi: `सभी (${approvalCounts.all})`,
+                        labelEn: `All (${approvalCounts.all})`,
+                      },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setApprovalFilter(tab.key)}
+                      className={`min-h-[34px] rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        approvalFilter === tab.key
+                          ? 'border-amber-600 bg-amber-400 text-stone-950'
+                          : 'border-amber-300 bg-white text-stone-700 hover:bg-amber-100'
+                      }`}
+                    >
+                      {isHi ? tab.labelHi : tab.labelEn}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {!isMasterEmailAdmin ? (
+              <div className="mt-4 flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
+                  <div className="text-xs text-stone-800 space-y-1">
+                    <p className="font-bold text-stone-950">
+                      {isHi
+                        ? `Pending ईमेल समीक्षा के लिए Master Leader Google खाता (${MASTER_ADMIN_EMAIL}) आवश्यक है`
+                        : `Master Leader Google account (${MASTER_ADMIN_EMAIL}) is required to review pending emails`}
+                    </p>
+                    <p className="text-stone-600">
+                      {userEmail
+                        ? isHi
+                          ? `वर्तमान साइन-इन ईमेल: ${userEmail}`
+                          : `Currently signed in as: ${userEmail}`
+                        : isHi
+                          ? 'अभी कोई Google खाता साइन-इन नहीं है।'
+                          : 'No Google account is currently signed in.'}
+                    </p>
+                  </div>
+                </div>
+                {onSignInMasterGoogle && (
+                  <button
+                    type="button"
+                    onClick={onSignInMasterGoogle}
+                    className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-bold text-stone-950 transition-colors hover:bg-amber-300 whitespace-nowrap"
+                  >
+                    <Mail className="h-4 w-4" />
+                    <span>
+                      {isHi
+                        ? 'Master Leader से Sign In करें'
+                        : 'Sign in as Master Leader'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Manual Pre-Approve Form */}
+                {onApproveEmail && (
+                  <form
+                    onSubmit={(e) => void handleManualPreApproveSubmit(e)}
+                    className="mt-4 grid grid-cols-1 gap-2.5 border-b border-amber-200/80 pb-4 sm:grid-cols-12"
+                  >
+                    <input
+                      type="email"
+                      value={manualApproveEmail}
+                      onChange={(e) => setManualApproveEmail(e.target.value)}
+                      required
+                      maxLength={200}
+                      placeholder={
+                        isHi
+                          ? 'नया Google ईमेल Pre-Approve करें (उदा. leader@gmail.com)'
+                          : 'Pre-approve Google email address (e.g. leader@gmail.com)'
+                      }
+                      aria-label="Pre-approve Email Address"
+                      className="min-h-[40px] rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none sm:col-span-5 sm:text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={manualApproveNote}
+                      onChange={(e) => setManualApproveNote(e.target.value)}
+                      maxLength={120}
+                      placeholder={
+                        isHi
+                          ? 'नोट / भूमिका (वैकल्पिक)'
+                          : 'Note / Leader role (optional)'
+                      }
+                      aria-label="Approval Note"
+                      className="min-h-[40px] rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none sm:col-span-4 sm:text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSubmittingApproval}
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap sm:col-span-3 sm:text-sm"
+                    >
+                      <Check className="h-4 w-4" />
+                      <span>
+                        {isSubmittingApproval
+                          ? isHi
+                            ? 'सेव हो रहा है...'
+                            : 'Saving...'
+                          : isHi
+                            ? 'ईमेल Pre-Approve करें'
+                            : 'Pre-Approve Email'}
+                      </span>
+                    </button>
+                  </form>
+                )}
+
+                {/* Approval Queue List */}
+                {filteredApprovals.length > 0 ? (
+                  <div className="mt-4 space-y-2.5">
+                    {filteredApprovals.map((rec) => {
+                      const isPending = rec.status === 'pending';
+                      const isApproved = rec.status === 'approved';
+                      const isIsolatedChild = isolatedChildEmailSet.has(
+                        rec.email.trim().toLowerCase()
+                      );
+                      return (
+                        <div
+                          key={rec.emailKey}
+                          className="flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-white px-4 py-3 sm:flex-row sm:items-center"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-stone-950">
+                                {rec.email}
+                              </span>
+                              <span
+                                className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
+                                  isApproved
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isPending
+                                      ? 'bg-amber-200 text-amber-950'
+                                      : 'bg-rose-100 text-rose-700'
+                                }`}
+                              >
+                                {rec.status.toUpperCase()}
+                              </span>
+                              {isIsolatedChild && (
+                                <span className="rounded bg-indigo-100 px-2 py-0.5 font-mono text-[11px] font-bold text-indigo-800">
+                                  CHILD ISOLATED
+                                </span>
+                              )}
+                              {rec.displayName && (
+                                <span className="text-xs font-medium text-stone-700">
+                                  ({rec.displayName})
+                                </span>
+                              )}
+                            </div>
+                            <p className="font-mono text-[11px] text-stone-500">
+                              {isHi ? 'अनुरोध:' : 'Requested:'}{' '}
+                              {rec.requestedAtLabel || '—'}
+                              {rec.reviewedByEmail
+                                ? ` · ${isHi ? 'समीक्षा:' : 'Reviewed:'} ${rec.reviewedAtLabel || ''} (${rec.reviewedByEmail})`
+                                : ''}
+                              {rec.reviewNote ? ` · ${rec.reviewNote}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {onApproveEmail && !isApproved && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onApproveEmail({
+                                    email: rec.email,
+                                    requesterUid: rec.requesterUid,
+                                    displayName: rec.displayName,
+                                    reviewNote: rec.reviewNote,
+                                    ...(isIsolatedChild
+                                      ? { masterWorkspaceId: '' }
+                                      : {}),
+                                  })
+                                }
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                <span>
+                                  {isHi ? 'स्वीकृत करें' : 'Approve'}
+                                </span>
+                              </button>
+                            )}
+
+                            {onRejectEmail && rec.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onRejectEmail({
+                                    email: rec.email,
+                                    requesterUid: rec.requesterUid,
+                                    displayName: rec.displayName,
+                                    reviewNote: rec.reviewNote,
+                                  })
+                                }
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                <span>
+                                  {isApproved
+                                    ? isHi
+                                      ? 'एक्सेस रद्द करें'
+                                      : 'Revoke'
+                                    : isHi
+                                      ? 'अस्वीकृत करें'
+                                      : 'Reject'}
+                                </span>
+                              </button>
+                            )}
+
+                            {onDeleteEmailApproval && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onDeleteEmailApproval(rec.emailKey)
+                                }
+                                aria-label={`Delete email record ${rec.email}`}
+                                className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border border-amber-200 bg-white text-stone-500 transition-colors hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-4 flex items-center gap-2 text-xs text-stone-500">
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>
+                      {approvalFilter === 'pending'
+                        ? isHi
+                          ? 'अभी कोई Pending ईमेल अनुरोध नहीं है।'
+                          : 'No pending email requests right now.'
+                        : isHi
+                          ? 'इस श्रेणी में कोई ईमेल रिकॉर्ड नहीं मिला।'
+                          : 'No email records in this filter.'}
+                    </span>
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Sub-Master / Child Master Account Registry (Parent Master Admin Only) */}
+        {!isChildMasterMode && onRegisterChildMaster && (
+          <div className="rounded-xl border border-sky-300 bg-[#fffdf2] p-5 shadow-sm">
+            <div className="flex flex-col gap-2 border-b border-amber-200 pb-4">
+              <div className="flex items-center gap-2.5">
+                <Shield className="h-5 w-5 shrink-0 text-sky-700" />
+                <div>
+                  <h3 className="text-sm font-bold text-stone-950">
+                    {isHi
+                      ? 'Child Master (Sub-Master) अकाउंट रजिस्ट्रेशन — Multi-Tenant Isolation'
+                      : 'Child Master (Sub-Master) Accounts — Multi-Tenant Isolation'}
                   </h3>
                   <p className="text-xs text-stone-600">
                     {isHi
-                      ? 'केवल यहाँ जोड़े गए Verified Gmail खाते ही केंद्रीय टीम डेटा देख और अपडेट कर सकते हैं (Delete केवल Admin के पास रहेगा)।'
-                      : 'Only verified Gmail accounts listed here can read/write central team workspace data (Delete stays Admin-only).'}
+                      ? 'यहाँ से नया Child Master बनाएं। प्रत्येक Child Master का डेटा, ट्रेनी और लॉग्स उनके अपने अलग वर्कस्पेस में पूरी तरह सुरक्षित व पृथक रहते हैं।'
+                      : 'Register or designate a Child Master account. Each Child Master runs in a completely siloed workspace with zero data bleed or cross-access.'}
                   </p>
                 </div>
               </div>
 
               <form
-                onSubmit={(e) => void handleAuthorizeSubmit(e)}
-                className="flex flex-wrap items-center gap-2"
+                onSubmit={(e) => void handleRegisterChildSubmit(e)}
+                className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-12"
               >
                 <input
-                  type="email"
+                  type="text"
+                  value={childName}
+                  onChange={(e) => setChildName(e.target.value)}
+                  maxLength={100}
                   required
-                  value={teamEmailDraft}
-                  onChange={(e) => setTeamEmailDraft(e.target.value)}
                   placeholder={
-                    isHi ? 'member@gmail.com' : 'teammember@gmail.com'
+                    isHi
+                      ? 'Child Master / ब्रांच नाम (उदा. Branch East)'
+                      : 'Child Master / Branch Name...'
                   }
-                  aria-label="Authorized Team Email"
-                  className="min-h-[38px] min-w-[200px] flex-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none sm:text-sm"
+                  aria-label="Child Master Name"
+                  className="min-h-[40px] rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-sky-600 focus:outline-none sm:col-span-4 sm:text-sm"
                 />
                 <input
-                  type="text"
-                  value={teamLabelDraft}
-                  onChange={(e) => setTeamLabelDraft(e.target.value)}
-                  placeholder={isHi ? 'नाम / लेबल (वैकल्पिक)' : 'Label (optional)'}
-                  aria-label="Authorized Member Label"
-                  className="min-h-[38px] w-36 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none sm:text-sm"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={20}
+                  required
+                  autoComplete="off"
+                  value={childPin}
+                  onChange={(e) => setChildPin(e.target.value)}
+                  placeholder={isHi ? 'Child PIN (4+ अंक)' : 'Child PIN (4+ chars)'}
+                  aria-label="Child Master PIN"
+                  className="min-h-[40px] rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-sky-600 focus:outline-none sm:col-span-2 sm:text-sm"
+                />
+                <input
+                  type="email"
+                  value={childEmail}
+                  onChange={(e) => setChildEmail(e.target.value)}
+                  maxLength={200}
+                  disabled={!isCloudSignedIn}
+                  placeholder={
+                    isCloudSignedIn
+                      ? isHi
+                        ? 'अलग Google Email (वैकल्पिक)'
+                        : 'Designated Google Email (optional)'
+                      : isHi
+                        ? 'Email लिंक हेतु Google Sign-In करें'
+                        : 'Sign in with Google to bind email'
+                  }
+                  aria-label="Designated Child Google Email"
+                  className="min-h-[40px] rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-sky-600 focus:outline-none disabled:bg-amber-50 disabled:text-stone-500 sm:col-span-4 sm:text-sm"
                 />
                 <button
                   type="submit"
-                  disabled={isSavingMemberEmail || !teamEmailDraft.trim()}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-emerald-500 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  disabled={isCreatingChild}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap sm:col-span-2 sm:text-sm"
                 >
-                  <MailCheck className="h-4 w-4" />
+                  <Plus className="h-4 w-4" />
                   <span>
-                    {isSavingMemberEmail
+                    {isCreatingChild
                       ? isHi
-                        ? 'जोड़ रहा है...'
-                        : 'Adding...'
+                        ? 'बन रहा है...'
+                        : 'Creating...'
                       : isHi
-                        ? 'ईमेल अनुमति दें'
-                        : 'Grant Access'}
+                        ? 'Child Master जोड़ें'
+                        : 'Register Child'}
                   </span>
                 </button>
               </form>
             </div>
 
-            {authorizedMembers.length > 0 && (
-              <div className="flex flex-wrap gap-2 border-t border-amber-200 pt-3">
-                {authorizedMembers.map((m) => (
-                  <div
-                    key={m.key}
-                    className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs text-stone-800"
-                  >
-                    <span className="font-semibold text-emerald-900">
-                      {m.label}
-                    </span>
-                    <span className="font-mono text-[11px] text-stone-600">
-                      {m.email}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void onRevokeTeamMember(m.email)}
-                      aria-label={`Revoke ${m.email}`}
-                      title={isHi ? 'एक्सेस हटाएं' : 'Revoke access'}
-                      className="rounded p-0.5 text-stone-500 hover:bg-rose-100 hover:text-rose-700"
+            {subMasters.length > 0 ? (
+              <div className="mt-4 space-y-2.5">
+                {subMasters.map((child) => {
+                  const isActive = child.status === 'active';
+                  const isEmailBound = Boolean(child.designatedEmail);
+                  const boundEmailStatus = isEmailBound
+                    ? approvalStatusByEmail[child.designatedEmail.toLowerCase()]
+                    : undefined;
+                  return (
+                    <div
+                      key={child.id}
+                      className="flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-white px-4 py-3 sm:flex-row sm:items-center"
                     >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-stone-950">
+                            {child.name}
+                          </span>
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
+                              isActive
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {isActive ? 'ACTIVE' : 'REVOKED'}
+                          </span>
+                          {isEmailBound && isMasterEmailAdmin && (
+                            <span
+                              className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
+                                boundEmailStatus === 'approved'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {boundEmailStatus === 'approved'
+                                ? 'EMAIL APPROVED'
+                                : 'EMAIL NOT APPROVED'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-mono text-[11px] text-stone-500">
+                          Workspace: {child.id} ·{' '}
+                          {isEmailBound
+                            ? `Email-Isolated: ${child.designatedEmail}`
+                            : isHi
+                              ? 'PIN-Scoped Isolated Workspace'
+                              : 'PIN-Scoped Isolated Workspace'}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isEmailBound &&
+                          isMasterEmailAdmin &&
+                          onApproveEmail &&
+                          boundEmailStatus !== 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onApproveEmail({
+                                  email: child.designatedEmail,
+                                  reviewNote: `Child Master: ${child.name}`,
+                                  masterWorkspaceId: '',
+                                })
+                              }
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>
+                                {isHi ? 'Email स्वीकृत करें' : 'Approve Email'}
+                              </span>
+                            </button>
+                          )}
+
+                        {isEmailBound ? (
+                          <span className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800">
+                            <Lock className="h-3.5 w-3.5" />
+                            <span>
+                              {isHi
+                                ? 'केवल Child Email से लॉगिन (Zero Cross-Access)'
+                                : 'Child Email Only (Zero Cross-Access)'}
+                            </span>
+                          </span>
+                        ) : (
+                          onSwitchToChildWorkspace && (
+                            <button
+                              type="button"
+                              disabled={!isActive}
+                              onClick={() => onSwitchToChildWorkspace(child)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-amber-400 px-3 py-1.5 text-xs font-bold text-stone-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                            >
+                              <ArrowRightLeft className="h-3.5 w-3.5" />
+                              <span>
+                                {isHi ? 'Child वर्कस्पेस खोलें' : 'Open Child Workspace'}
+                              </span>
+                            </button>
+                          )
+                        )}
+
+                        {onToggleChildMasterStatus && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleChildMasterStatus(child.id)}
+                            className={`inline-flex min-h-[34px] items-center rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                              isActive
+                                ? 'border-amber-300 bg-white text-stone-700 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700'
+                                : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {isActive
+                              ? isHi
+                                ? 'निष्क्रिय करें'
+                                : 'Revoke'
+                              : isHi
+                                ? 'सक्रिय करें'
+                                : 'Activate'}
+                          </button>
+                        )}
+
+                        {onDeleteChildMaster && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteChildMaster(child.id)}
+                            aria-label={`Delete child master ${child.name}`}
+                            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border border-amber-200 bg-white text-stone-500 transition-colors hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+            ) : (
+              <p className="mt-3 text-xs text-stone-500">
+                {isHi
+                  ? 'अभी कोई Child Master अकाउंट नहीं बना है।'
+                  : 'No Child Master accounts registered yet.'}
+              </p>
             )}
           </div>
         )}
@@ -680,7 +1277,19 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
                 </tr>
               </thead>
               <tbody className="divide-y divide-amber-200/80 bg-white">
-                {leaders.map((leader) => {
+                {leaders.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="px-5 py-8 text-center text-xs sm:text-sm text-stone-500"
+                    >
+                      {isHi
+                        ? 'अभी कोई लीडर नहीं जुड़ा है — ऊपर से नया लीडर जोड़ें।'
+                        : 'No leaders added yet — add a new leader above.'}
+                    </td>
+                  </tr>
+                ) : (
+                  leaders.map((leader) => {
                   const c = countsByLeader[leader] || EMPTY_COUNTS;
                   const presentCount = presentCountByLeader[leader] || 0;
                   return (
@@ -737,7 +1346,8 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-emerald-400 bg-emerald-100/80 font-bold text-emerald-950">
@@ -816,7 +1426,19 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
                 </tr>
               </thead>
               <tbody className="divide-y divide-amber-200/80 bg-white">
-                {leaders.map((leader) => {
+                {leaders.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-5 py-8 text-center text-xs sm:text-sm text-stone-500"
+                    >
+                      {isHi
+                        ? 'कोई लीडर डेटा उपलब्ध नहीं है।'
+                        : 'No leader data available yet.'}
+                    </td>
+                  </tr>
+                ) : (
+                  leaders.map((leader) => {
                   const c = dateCountsByLeader[leader] || EMPTY_COUNTS;
                   const presentCountOnDate = masterDatePresentByLeader[leader] || 0;
                   return (
@@ -873,7 +1495,8 @@ export const MasterPage: React.FC<MasterPageProps> = React.memo(
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-emerald-400 bg-emerald-100/80 font-bold text-emerald-950">

@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AppState,
-  AuthorizedMemberEntry,
   ConfirmDialogState,
   DailyActivityLog,
+  EmailApprovalRecord,
+  EmailApprovalStatus,
   MemberAttendanceRecord,
   Prospect,
+  SubMasterAccount,
+  SubMasterStatus,
   SyncStatus,
   TraineeRecord,
 } from '../types/app';
@@ -20,28 +23,43 @@ import {
   logout,
 } from '../services/firebaseAuth';
 import {
-  authorizeTeamMember,
+  areWorkspaceSnapshotsReady,
   batchSaveMemberAttendanceDocs,
   batchUpsertProspectDocs,
+  createSubMasterAccountDoc,
   deleteDailyLogDoc,
+  deleteEmailApprovalDoc,
   deleteProspectDoc,
+  deleteSubMasterAccountDoc,
   deleteTrainingDoc,
+  ensureAndFetchOwnEmailApproval,
   ensureWorkspaceAndSeedIfNeeded,
-  isAdminDeleteOnlyError,
-  isBootstrappedAdminUser,
   isFirestoreOfflineError,
   isFirestorePermissionError,
   isFirestoreQuotaError,
+  pullWorkspaceSnapshotOnce,
   resetFirestoreSyncCaches,
-  revokeTeamMember,
-  subscribeToAuthorizedMembers,
+  resolveWorkspaceContext,
+  reviewEmailApprovalDoc,
+  setApprovedEmailSession,
+  subscribeToAllEmailApprovals,
+  subscribeToOwnEmailApproval,
+  subscribeToParentSubMasters,
   subscribeToWorkspaceRealtime,
   syncWorkspaceConfig,
+  toValidDocId,
+  updateSubMasterAccountStatusDoc,
   upsertDailyLogDoc,
   upsertProspectDoc,
   upsertTrainingDoc,
   WorkspaceContext,
 } from '../services/firestoreSync';
+import {
+  isMasterAdminEmail,
+  loadLocalSubMasterRegistry,
+  saveLocalSubMasterRegistry,
+  stripUnusedLegacySeedLeaders,
+} from '../data/constants';
 import {
   createPukhraSpreadsheet,
   extractSpreadsheetId,
@@ -55,6 +73,7 @@ interface UseWorkspaceSyncOptions {
   state: AppState;
   setState: React.Dispatch<React.SetStateAction<AppState>>;
   stateRef: React.MutableRefObject<AppState>;
+  onWorkspaceScopeChange: (workspaceId: string | null) => void;
   showToast: (msgHi: string, msgEn: string) => void;
   setConfirmDialog: React.Dispatch<React.SetStateAction<ConfirmDialogState>>;
 }
@@ -63,6 +82,7 @@ export function useWorkspaceSync({
   state,
   setState,
   stateRef,
+  onWorkspaceScopeChange,
   showToast,
   setConfirmDialog,
 }: UseWorkspaceSyncOptions) {
@@ -70,17 +90,49 @@ export function useWorkspaceSync({
   const [user, setUser] = useState<User | null>(null);
   const [hasWorkspaceToken, setHasWorkspaceToken] = useState<boolean>(false);
   const [workspaceCtx, setWorkspaceCtx] = useState<WorkspaceContext | null>(null);
+  const [ownApprovalRecord, setOwnApprovalRecord] =
+    useState<EmailApprovalRecord | null>(null);
+  const [emailApprovals, setEmailApprovals] = useState<EmailApprovalRecord[]>([]);
+  const [subMasters, setSubMasters] = useState<SubMasterAccount[]>(() =>
+    loadLocalSubMasterRegistry(null)
+  );
+  const [activeChildOverrideId, setActiveChildOverrideId] = useState<
+    string | null
+  >(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('auth_required');
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
   const [isSheetSyncing, setIsSheetSyncing] = useState<boolean>(false);
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] =
     useState<boolean>(false);
-  const [authorizedMembers, setAuthorizedMembers] = useState<
-    AuthorizedMemberEntry[]
-  >([]);
+
+  const isVerifiedSession = isVerifiedGoogleUser(user);
+  const isMasterEmailAdmin = Boolean(
+    isVerifiedSession && isMasterAdminEmail(user?.email)
+  );
+  const emailApprovalStatus: EmailApprovalStatus | 'none' = !isVerifiedSession
+    ? 'none'
+    : isMasterEmailAdmin
+      ? 'approved'
+      : ownApprovalRecord?.status || 'pending';
+  const isEmailApproved = Boolean(
+    isVerifiedSession && emailApprovalStatus === 'approved'
+  );
 
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
+  const onWorkspaceScopeChangeRef = useRef(onWorkspaceScopeChange);
+  onWorkspaceScopeChangeRef.current = onWorkspaceScopeChange;
+  const activeUidRef = useRef<string | null>(null);
+  const activeScopeIdRef = useRef<string | null>(null);
+  const activeChildOverrideRef = useRef<string | null>(null);
+  activeChildOverrideRef.current = activeChildOverrideId;
+  const isEmailApprovedRef = useRef<boolean>(false);
+  isEmailApprovedRef.current = isEmailApproved;
+  const subMastersRef = useRef<SubMasterAccount[]>(subMasters);
+  subMastersRef.current = subMasters;
+  const authSeqRef = useRef<number>(0);
+  const legacyCleanedWorkspacesRef = useRef<Set<string>>(new Set());
+  const backfilledApprovalKeysRef = useRef<Set<string>>(new Set());
 
   const pendingProspectMapRef = useRef<Map<string, Prospect>>(new Map());
   const pendingProspectTimersRef = useRef<Record<string, number>>({});
@@ -88,6 +140,23 @@ export function useWorkspaceSync({
   const pendingTrainingTimerRef = useRef<number | null>(null);
   const pendingWorkspaceConfigTimerRef = useRef<number | null>(null);
   const inFlightOpsRef = useRef<number>(0);
+
+  const clearPendingWriteTimers = useCallback(() => {
+    pendingProspectMapRef.current.clear();
+    Object.values(pendingProspectTimersRef.current).forEach((t) =>
+      window.clearTimeout(t)
+    );
+    pendingProspectTimersRef.current = {};
+    pendingTrainingMapRef.current.clear();
+    if (pendingTrainingTimerRef.current !== null) {
+      window.clearTimeout(pendingTrainingTimerRef.current);
+      pendingTrainingTimerRef.current = null;
+    }
+    if (pendingWorkspaceConfigTimerRef.current !== null) {
+      window.clearTimeout(pendingWorkspaceConfigTimerRef.current);
+      pendingWorkspaceConfigTimerRef.current = null;
+    }
+  }, []);
 
   const beginSyncOp = useCallback(() => {
     inFlightOpsRef.current += 1;
@@ -106,13 +175,6 @@ export function useWorkspaceSync({
   }, []);
 
   const handleFirestoreMutationError = useCallback((err: unknown) => {
-    if (isAdminDeleteOnlyError(err)) {
-      showToastRef.current(
-        'केवल Master Admin ही रिकॉर्ड डिलीट कर सकते हैं।',
-        'Only the Master Admin can delete records in the central workspace.'
-      );
-      return;
-    }
     if (isFirestoreQuotaError(err)) {
       setFirestoreQuotaExceeded(true);
       setSyncStatus('error');
@@ -129,8 +191,8 @@ export function useWorkspaceSync({
     if (isFirestorePermissionError(err)) {
       setSyncStatus('error');
       showToastRef.current(
-        'डेटाबेस अनुमति नहीं है — कृपया Admin से अपनी ईमेल जोड़ने को कहें।',
-        'Database access restricted — ask Master Admin to authorize your email.'
+        'डेटाबेस अनुमति त्रुटि — कृपया सत्यापित Google खाते से पुनः साइन इन करें।',
+        'Database permission error — please sign in again with your verified Google account.'
       );
       return;
     }
@@ -138,24 +200,206 @@ export function useWorkspaceSync({
     console.error('Firestore operation failed:', err);
   }, []);
 
-  // Auth listener: Verified Google email users only (no anonymous sign-in fallback)
+  // Auth listener: Verified Google users first land in pending approval until approved by Master Leader
   useEffect(() => {
     const unsubscribe = initAuth((authedUser, token) => {
+      const seq = ++authSeqRef.current;
       if (isVerifiedGoogleUser(authedUser)) {
-        setUser(authedUser);
-        setHasWorkspaceToken(Boolean(token));
-        setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+        void (async () => {
+          const approvalRec = await ensureAndFetchOwnEmailApproval(authedUser);
+          if (authSeqRef.current !== seq) return;
+
+          if (approvalRec.status !== 'approved') {
+            clearPendingWriteTimers();
+            resetFirestoreSyncCaches();
+            setApprovedEmailSession(authedUser, false);
+            legacyCleanedWorkspacesRef.current.clear();
+            activeUidRef.current = authedUser.uid;
+            if (activeScopeIdRef.current !== null) {
+              activeScopeIdRef.current = null;
+              onWorkspaceScopeChangeRef.current(null);
+            }
+            setActiveChildOverrideId(null);
+            setOwnApprovalRecord(approvalRec);
+            setUser(authedUser);
+            setWorkspaceCtx(null);
+            setSubMasters(loadLocalSubMasterRegistry(null));
+            setHasWorkspaceToken(Boolean(token));
+            setSyncStatus(
+              navigator.onLine
+                ? approvalRec.status === 'rejected'
+                  ? 'rejected_approval'
+                  : 'pending_approval'
+                : 'offline'
+            );
+            return;
+          }
+
+          setApprovedEmailSession(authedUser, true);
+          const overrideId =
+            activeUidRef.current === authedUser.uid
+              ? activeChildOverrideRef.current
+              : null;
+          const ctx = await resolveWorkspaceContext(
+            authedUser,
+            overrideId,
+            approvalRec
+          );
+          if (authSeqRef.current !== seq) return;
+
+          if (
+            activeUidRef.current !== authedUser.uid ||
+            activeScopeIdRef.current !== ctx.workspaceId
+          ) {
+            clearPendingWriteTimers();
+            resetFirestoreSyncCaches();
+            setApprovedEmailSession(authedUser, true);
+            legacyCleanedWorkspacesRef.current.clear();
+            activeUidRef.current = authedUser.uid;
+            activeScopeIdRef.current = ctx.workspaceId;
+            if (ctx.role !== 'child_master' || ctx.designatedEmail) {
+              setActiveChildOverrideId(null);
+            }
+            onWorkspaceScopeChangeRef.current(ctx.workspaceId);
+          }
+
+          setOwnApprovalRecord(approvalRec);
+          setUser(authedUser);
+          setWorkspaceCtx(ctx);
+          setHasWorkspaceToken(Boolean(token));
+          setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+        })().catch((err) => {
+          console.error('Auth approval check failed:', err);
+          if (authSeqRef.current !== seq) return;
+          setApprovedEmailSession(authedUser, false);
+          setUser(authedUser);
+          setWorkspaceCtx(null);
+          setSyncStatus('pending_approval');
+        });
       } else {
+        clearPendingWriteTimers();
         resetFirestoreSyncCaches();
+        legacyCleanedWorkspacesRef.current.clear();
+        activeUidRef.current = null;
+        if (activeScopeIdRef.current !== null) {
+          activeScopeIdRef.current = null;
+          onWorkspaceScopeChangeRef.current(null);
+        }
+        setActiveChildOverrideId(null);
+        setOwnApprovalRecord(null);
+        setEmailApprovals([]);
         setUser(null);
         setWorkspaceCtx(null);
+        setSubMasters(loadLocalSubMasterRegistry(null));
         setHasWorkspaceToken(false);
-        setAuthorizedMembers([]);
         setSyncStatus(navigator.onLine ? 'auth_required' : 'offline');
       }
     });
-    return () => unsubscribe();
-  }, []);
+    return () => {
+      authSeqRef.current += 1;
+      unsubscribe();
+    };
+  }, [clearPendingWriteTimers]);
+
+  // Listen in real time to the current user's own email approval status (unlocks sync live once Master approves)
+  useEffect(() => {
+    if (!user || !isVerifiedGoogleUser(user) || isMasterAdminEmail(user.email)) {
+      return;
+    }
+
+    const unsub = subscribeToOwnEmailApproval(
+      user,
+      (rec) => {
+        setOwnApprovalRecord(rec);
+      },
+      (err) => {
+        console.warn('Own email approval subscription error:', err);
+      }
+    );
+    return () => unsub();
+  }, [user]);
+
+  // React immediately if Master Leader approves or revokes this user's email in real time
+  useEffect(() => {
+    if (!user || !isVerifiedGoogleUser(user)) return;
+
+    if (!isEmailApproved) {
+      setApprovedEmailSession(user, false);
+      clearPendingWriteTimers();
+      if (workspaceCtx) {
+        setWorkspaceCtx(null);
+      }
+      if (activeScopeIdRef.current !== null) {
+        activeScopeIdRef.current = null;
+        onWorkspaceScopeChangeRef.current(null);
+      }
+      setSyncStatus(
+        navigator.onLine
+          ? emailApprovalStatus === 'rejected'
+            ? 'rejected_approval'
+            : 'pending_approval'
+          : 'offline'
+      );
+      return;
+    }
+
+    setApprovedEmailSession(user, true);
+    const expectedMemberWsId =
+      !isMasterAdminEmail(user.email) &&
+      ownApprovalRecord?.masterWorkspaceId &&
+      toValidDocId(ownApprovalRecord.masterWorkspaceId) !==
+        toValidDocId(user.uid)
+        ? toValidDocId(ownApprovalRecord.masterWorkspaceId)
+        : '';
+    const needsResolve =
+      !workspaceCtx ||
+      (workspaceCtx.role !== 'child_master' &&
+        expectedMemberWsId !== '' &&
+        workspaceCtx.workspaceId !== expectedMemberWsId);
+
+    if (needsResolve) {
+      let cancelled = false;
+      const wasPendingLive = !workspaceCtx && !isMasterAdminEmail(user.email);
+      void resolveWorkspaceContext(
+        user,
+        activeChildOverrideRef.current,
+        ownApprovalRecord
+      )
+        .then((ctx) => {
+          if (cancelled) return;
+          if (activeScopeIdRef.current !== ctx.workspaceId) {
+            clearPendingWriteTimers();
+            resetFirestoreSyncCaches();
+            setApprovedEmailSession(user, true);
+            legacyCleanedWorkspacesRef.current.clear();
+            activeUidRef.current = user.uid;
+            activeScopeIdRef.current = ctx.workspaceId;
+            onWorkspaceScopeChangeRef.current(ctx.workspaceId);
+          }
+          setWorkspaceCtx(ctx);
+          setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+          if (wasPendingLive) {
+            showToastRef.current(
+              'ईमेल स्वीकृत हो गया! Master डेटा अभी सिंक हो रहा है',
+              'Email approved! Syncing Master workspace data now'
+            );
+          }
+        })
+        .catch((err) => {
+          console.warn('Workspace resolution after approval failed:', err);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [
+    user,
+    isEmailApproved,
+    emailApprovalStatus,
+    ownApprovalRecord,
+    workspaceCtx,
+    clearPendingWriteTimers,
+  ]);
 
   // Update offline/online sync indicator cleanly
   useEffect(() => {
@@ -163,62 +407,188 @@ export function useWorkspaceSync({
       setSyncStatus('offline');
     } else if (!user) {
       setSyncStatus('auth_required');
+    } else if (!isEmailApproved) {
+      setSyncStatus(
+        emailApprovalStatus === 'rejected'
+          ? 'rejected_approval'
+          : 'pending_approval'
+      );
     } else if (inFlightOpsRef.current === 0) {
       setSyncStatus('synced');
     }
-  }, [isOnline, user]);
+  }, [isOnline, user, isEmailApproved, emailApprovalStatus]);
 
-  // Attach real-time Firestore listeners for verified Google users
+  // Master Leader subscription to all pending/approved/rejected email approval requests
   useEffect(() => {
-    if (!user || !isVerifiedGoogleUser(user)) return;
+    if (!user || !isMasterEmailAdmin) {
+      setEmailApprovals([]);
+      return;
+    }
+
+    const unsub = subscribeToAllEmailApprovals(
+      user,
+      (records) => {
+        setEmailApprovals(records);
+      },
+      (err) => {
+        console.warn('Email approvals subscription error:', err);
+      }
+    );
+    return () => unsub();
+  }, [user, isMasterEmailAdmin]);
+
+  // Subscribe to Parent Admin's registered Child Master directory (only when approved & in Parent role)
+  useEffect(() => {
+    if (!user || !isEmailApproved || !workspaceCtx) return;
+    if (workspaceCtx.role !== 'parent') {
+      if (workspaceCtx.designatedEmail) {
+        setSubMasters([]);
+      }
+      return;
+    }
+
+    const uid = toValidDocId(user.uid);
+    const unsub = subscribeToParentSubMasters(
+      user,
+      (items) => {
+        setSubMasters(items);
+        saveLocalSubMasterRegistry(uid, items);
+      },
+      (err) => {
+        console.warn('Sub-master list subscription error:', err);
+      }
+    );
+    return () => unsub();
+  }, [user, isEmailApproved, workspaceCtx]);
+
+  // Attach real-time Firestore listeners ONLY when email is strictly approved & scoped
+  useEffect(() => {
+    if (!user || !isEmailApproved || !workspaceCtx) return;
 
     let cancelled = false;
     let unsubWorkspace: (() => void) | null = null;
-    let unsubMembers: (() => void) | null = null;
+    const targetCtx = workspaceCtx;
 
     const startRealtime = async () => {
       try {
         setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
-        const ctx = await ensureWorkspaceAndSeedIfNeeded(user, stateRef.current);
+        const ctx = await ensureWorkspaceAndSeedIfNeeded(
+          user,
+          stateRef.current,
+          targetCtx
+        );
         if (cancelled) return;
-        setWorkspaceCtx(ctx);
 
-        if (isBootstrappedAdminUser(user)) {
-          unsubMembers = subscribeToAuthorizedMembers(
-            user,
-            (members) => {
-              if (!cancelled) setAuthorizedMembers(members);
-            },
-            (err) => {
-              if (!cancelled) handleFirestoreMutationError(err);
+        // Immediately pull full Master/workspace snapshot so newly approved devices hydrate without reload
+        const hydrated = await pullWorkspaceSnapshotOnce(user, ctx);
+        if (cancelled) return;
+
+        setState((prev) => {
+          const ws = hydrated.workspace;
+          const nextLeaders =
+            ws && Array.isArray(ws.leaders) ? ws.leaders : prev.leaders;
+          const nextActiveLeader = nextLeaders.includes(prev.activeLeader)
+            ? prev.activeLeader
+            : nextLeaders[0] || '';
+          const nextMembers =
+            (ws && ws.leaderMembers) || prev.leaderMembers || {};
+          const activeMembersList = nextActiveLeader
+            ? nextMembers[nextActiveLeader] || [nextActiveLeader]
+            : [];
+          const nextActiveMember =
+            prev.activeMember && activeMembersList.includes(prev.activeMember)
+              ? prev.activeMember
+              : activeMembersList[0] || '';
+
+          const pendingProspects = pendingProspectMapRef.current;
+          const mergedProspects = hydrated.prospects.map((rp) => {
+            const pending = pendingProspects.get(rp.id);
+            if (pending && (pending.editedAt ?? 0) >= (rp.editedAt ?? 0)) {
+              return pending;
             }
+            return rp;
+          });
+          for (const [id, pending] of pendingProspects.entries()) {
+            if (!mergedProspects.some((item) => item.id === id)) {
+              mergedProspects.push(pending);
+            }
+          }
+          mergedProspects.sort(
+            (a, b) => (a.slotNumber ?? 999999) - (b.slotNumber ?? 999999)
           );
-        } else {
-          setAuthorizedMembers([]);
-        }
+
+          const pendingTraining = pendingTrainingMapRef.current;
+          const mergedTraining = { ...hydrated.trainingRecords };
+          for (const [tName, tRec] of pendingTraining.entries()) {
+            const remoteRec = mergedTraining[tName];
+            if (!remoteRec || (tRec.editedAt ?? 0) >= (remoteRec.editedAt ?? 0)) {
+              mergedTraining[tName] = tRec;
+            }
+          }
+
+          return {
+            ...prev,
+            ...(ws
+              ? {
+                  challengeStartDate:
+                    ws.challengeStartDate || prev.challengeStartDate,
+                  leaders: nextLeaders,
+                  activeLeader: nextActiveLeader,
+                  activeMember: nextActiveMember,
+                  leaderPins: ws.leaderPins || prev.leaderPins,
+                  leaderMembers: nextMembers,
+                  completedTrainees:
+                    ws.completedTrainees || prev.completedTrainees,
+                  spreadsheetId: ws.spreadsheetId ?? prev.spreadsheetId,
+                  spreadsheetTitle: ws.spreadsheetTitle ?? prev.spreadsheetTitle,
+                }
+              : {}),
+            prospects: mergedProspects,
+            dailyLogs: hydrated.dailyLogs,
+            trainingRecords: mergedTraining,
+            memberAttendance: hydrated.memberAttendance,
+            lastSyncedAt: new Date().toISOString(),
+          };
+        });
+        setSyncStatus(navigator.onLine ? 'synced' : 'offline');
 
         unsubWorkspace = subscribeToWorkspaceRealtime(
           user,
           {
             onWorkspaceUpdate: (ws) => {
               setSyncStatus(navigator.onLine ? 'synced' : 'offline');
-              setState((prev) => ({
-                ...prev,
-                challengeStartDate:
-                  ws.challengeStartDate || prev.challengeStartDate,
-                leaders:
-                  ws.leaders && ws.leaders.length > 0
-                    ? ws.leaders
-                    : prev.leaders,
-                leaderPins: ws.leaderPins || prev.leaderPins,
-                leaderMembers: ws.leaderMembers || prev.leaderMembers,
-                completedTrainees:
-                  ws.completedTrainees || prev.completedTrainees,
-                teamEmails: ws.teamEmails ?? prev.teamEmails,
-                spreadsheetId: ws.spreadsheetId ?? prev.spreadsheetId,
-                spreadsheetTitle: ws.spreadsheetTitle ?? prev.spreadsheetTitle,
-                lastSyncedAt: new Date().toISOString(),
-              }));
+              setState((prev) => {
+                const nextLeaders = Array.isArray(ws.leaders)
+                  ? ws.leaders
+                  : prev.leaders;
+                const nextActiveLeader = nextLeaders.includes(prev.activeLeader)
+                  ? prev.activeLeader
+                  : nextLeaders[0] || '';
+                const nextMembers =
+                  ws.leaderMembers || prev.leaderMembers || {};
+                const activeMembersList = nextActiveLeader
+                  ? nextMembers[nextActiveLeader] || [nextActiveLeader]
+                  : [];
+                const nextActiveMember =
+                  prev.activeMember && activeMembersList.includes(prev.activeMember)
+                    ? prev.activeMember
+                    : activeMembersList[0] || '';
+                return {
+                  ...prev,
+                  challengeStartDate:
+                    ws.challengeStartDate || prev.challengeStartDate,
+                  leaders: nextLeaders,
+                  activeLeader: nextActiveLeader,
+                  activeMember: nextActiveMember,
+                  leaderPins: ws.leaderPins || prev.leaderPins,
+                  leaderMembers: nextMembers,
+                  completedTrainees:
+                    ws.completedTrainees || prev.completedTrainees,
+                  spreadsheetId: ws.spreadsheetId ?? prev.spreadsheetId,
+                  spreadsheetTitle: ws.spreadsheetTitle ?? prev.spreadsheetTitle,
+                  lastSyncedAt: new Date().toISOString(),
+                };
+              });
             },
             onProspectsUpdate: (remoteProspects) => {
               setSyncStatus(navigator.onLine ? 'synced' : 'offline');
@@ -297,12 +667,31 @@ export function useWorkspaceSync({
     return () => {
       cancelled = true;
       unsubWorkspace?.();
-      unsubMembers?.();
     };
-  }, [user, setState, stateRef, handleFirestoreMutationError]);
+  }, [user, isEmailApproved, workspaceCtx, setState, stateRef, handleFirestoreMutationError]);
+
+  // One-time cleanup of untouched legacy pre-seeded leader names / demo trainee after snapshots load
+  useEffect(() => {
+    if (!user || !isEmailApproved || !workspaceCtx) return;
+    const wsId = workspaceCtx.workspaceId;
+    if (legacyCleanedWorkspacesRef.current.has(wsId)) return;
+    if (!areWorkspaceSnapshotsReady(wsId)) return;
+
+    legacyCleanedWorkspacesRef.current.add(wsId);
+    const { cleaned, changed, removedDemoTrainee } =
+      stripUnusedLegacySeedLeaders(state);
+    if (!changed) return;
+
+    stateRef.current = cleaned;
+    setState(cleaned);
+    void syncWorkspaceConfig(user, cleaned).catch(() => {});
+    if (removedDemoTrainee) {
+      void deleteTrainingDoc(user, 'Neha Gupta').catch(() => {});
+    }
+  }, [state, user, isEmailApproved, workspaceCtx, setState, stateRef]);
 
   const flushPendingWrites = useCallback(async () => {
-    if (!user || !isVerifiedGoogleUser(user)) return;
+    if (!user || !isEmailApprovedRef.current) return;
 
     const pendingProspects = Array.from(pendingProspectMapRef.current.values());
     if (pendingProspects.length > 0) {
@@ -367,10 +756,10 @@ export function useWorkspaceSync({
     };
   }, [flushPendingWrites]);
 
-  // Debounced / tracked Firestore write helpers
+  // Debounced / tracked Firestore write helpers (strictly blocked unless email is approved)
   const syncWorkspaceConfigNow = useCallback(
     async (nextState: AppState) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       beginSyncOp();
       try {
         await syncWorkspaceConfig(user, nextState);
@@ -385,7 +774,7 @@ export function useWorkspaceSync({
 
   const scheduleProspectSync = useCallback(
     (target: Prospect, immediate = false) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       const stamped: Prospect = { ...target, editedAt: Date.now() };
       const existingTimer = pendingProspectTimersRef.current[stamped.id];
       if (existingTimer) {
@@ -408,6 +797,10 @@ export function useWorkspaceSync({
       pendingProspectMapRef.current.set(stamped.id, stamped);
       pendingProspectTimersRef.current[stamped.id] = window.setTimeout(() => {
         delete pendingProspectTimersRef.current[stamped.id];
+        if (!isEmailApprovedRef.current) {
+          pendingProspectMapRef.current.delete(stamped.id);
+          return;
+        }
         const latest = pendingProspectMapRef.current.get(stamped.id) || stamped;
         pendingProspectMapRef.current.delete(stamped.id);
         beginSyncOp();
@@ -424,7 +817,7 @@ export function useWorkspaceSync({
 
   const syncBatchProspectsNow = useCallback(
     async (prospects: Prospect[]) => {
-      if (!user || prospects.length === 0) return;
+      if (!user || !isEmailApprovedRef.current || prospects.length === 0) return;
       beginSyncOp();
       try {
         await batchUpsertProspectDocs(user, prospects);
@@ -439,7 +832,7 @@ export function useWorkspaceSync({
 
   const deleteProspectWithGuard = useCallback(
     async (prospectId: string) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       pendingProspectMapRef.current.delete(prospectId);
       const timer = pendingProspectTimersRef.current[prospectId];
       if (timer) {
@@ -460,7 +853,7 @@ export function useWorkspaceSync({
 
   const syncDailyLogNow = useCallback(
     async (log: DailyActivityLog) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       beginSyncOp();
       try {
         await upsertDailyLogDoc(user, log);
@@ -475,7 +868,7 @@ export function useWorkspaceSync({
 
   const deleteDailyLogWithGuard = useCallback(
     async (logId: string) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       beginSyncOp();
       try {
         await deleteDailyLogDoc(user, logId);
@@ -490,10 +883,17 @@ export function useWorkspaceSync({
 
   const scheduleTrainingSync = useCallback(
     (traineeName: string, rec: TraineeRecord, immediate = false) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       const stamped: TraineeRecord = { ...rec, editedAt: Date.now() };
       if (immediate) {
         pendingTrainingMapRef.current.delete(traineeName);
+        if (
+          pendingTrainingMapRef.current.size === 0 &&
+          pendingTrainingTimerRef.current !== null
+        ) {
+          window.clearTimeout(pendingTrainingTimerRef.current);
+          pendingTrainingTimerRef.current = null;
+        }
         beginSyncOp();
         void upsertTrainingDoc(user, traineeName, stamped)
           .then(() => endSyncOp(false))
@@ -509,11 +909,15 @@ export function useWorkspaceSync({
       }
       pendingTrainingTimerRef.current = window.setTimeout(() => {
         pendingTrainingTimerRef.current = null;
-        const latest =
-          pendingTrainingMapRef.current.get(traineeName) || stamped;
-        pendingTrainingMapRef.current.delete(traineeName);
+        const entries = Array.from(pendingTrainingMapRef.current.entries());
+        pendingTrainingMapRef.current.clear();
+        if (!isEmailApprovedRef.current || entries.length === 0) {
+          return;
+        }
         beginSyncOp();
-        void upsertTrainingDoc(user, traineeName, latest)
+        void Promise.all(
+          entries.map(([tName, latest]) => upsertTrainingDoc(user, tName, latest))
+        )
           .then(() => endSyncOp(false))
           .catch((err) => {
             endSyncOp(true);
@@ -526,7 +930,7 @@ export function useWorkspaceSync({
 
   const deleteTrainingWithGuard = useCallback(
     async (traineeName: string) => {
-      if (!user) return;
+      if (!user || !isEmailApprovedRef.current) return;
       pendingTrainingMapRef.current.delete(traineeName);
       beginSyncOp();
       try {
@@ -542,63 +946,11 @@ export function useWorkspaceSync({
 
   const saveMemberAttendanceNow = useCallback(
     async (upserts: MemberAttendanceRecord[], deleteIds: string[]) => {
-      if (!user) return true;
+      if (!user || !isEmailApprovedRef.current) return true;
       beginSyncOp();
       try {
         await batchSaveMemberAttendanceDocs(user, upserts, deleteIds);
         endSyncOp(false);
-        return true;
-      } catch (err) {
-        endSyncOp(true);
-        handleFirestoreMutationError(err);
-        return false;
-      }
-    },
-    [user, beginSyncOp, endSyncOp, handleFirestoreMutationError]
-  );
-
-  const handleAuthorizeTeamMember = useCallback(
-    async (email: string, label?: string) => {
-      if (!user || !isBootstrappedAdminUser(user)) {
-        showToastRef.current(
-          'केवल Master Admin ही टीम ईमेल जोड़ सकते हैं।',
-          'Only Master Admin can authorize team emails.'
-        );
-        return false;
-      }
-      beginSyncOp();
-      try {
-        await authorizeTeamMember(user, email, label);
-        endSyncOp(false);
-        showToastRef.current(
-          `${email.trim().toLowerCase()} को टीम एक्सेस मिल गया`,
-          `Authorized ${email.trim().toLowerCase()}`
-        );
-        return true;
-      } catch (err) {
-        endSyncOp(true);
-        const msg =
-          err instanceof Error ? err.message : 'Failed to authorize team email';
-        showToastRef.current(msg, msg);
-        return false;
-      }
-    },
-    [user, beginSyncOp, endSyncOp]
-  );
-
-  const handleRevokeTeamMember = useCallback(
-    async (email: string) => {
-      if (!user || !isBootstrappedAdminUser(user)) {
-        return false;
-      }
-      beginSyncOp();
-      try {
-        await revokeTeamMember(user, email);
-        endSyncOp(false);
-        showToastRef.current(
-          `${email} का एक्सेस हटा दिया गया`,
-          `Revoked access for ${email}`
-        );
         return true;
       } catch (err) {
         endSyncOp(true);
@@ -614,11 +966,65 @@ export function useWorkspaceSync({
     try {
       const authed = await firebaseGoogleSignIn();
       if (authed) {
+        const approvalRec = await ensureAndFetchOwnEmailApproval(authed);
+        if (approvalRec.status !== 'approved') {
+          clearPendingWriteTimers();
+          resetFirestoreSyncCaches();
+          setApprovedEmailSession(authed, false);
+          legacyCleanedWorkspacesRef.current.clear();
+          activeUidRef.current = authed.uid;
+          if (activeScopeIdRef.current !== null) {
+            activeScopeIdRef.current = null;
+            onWorkspaceScopeChangeRef.current(null);
+          }
+          setActiveChildOverrideId(null);
+          setOwnApprovalRecord(approvalRec);
+          setUser(authed);
+          setWorkspaceCtx(null);
+          setSyncStatus(
+            navigator.onLine
+              ? approvalRec.status === 'rejected'
+                ? 'rejected_approval'
+                : 'pending_approval'
+              : 'offline'
+          );
+          showToastRef.current(
+            approvalRec.status === 'rejected'
+              ? `${authed.email} स्वीकृत नहीं है — Firestore सिंक बंद है`
+              : `${authed.email} अभी Pending Approval में है — Master Leader की स्वीकृति आवश्यक है`,
+            approvalRec.status === 'rejected'
+              ? `${authed.email} is not approved — Firestore sync is disabled`
+              : `${authed.email} landed in Pending state — Master Leader approval required for Firestore sync`
+          );
+          return;
+        }
+
+        setApprovedEmailSession(authed, true);
+        const ctx = await resolveWorkspaceContext(authed, null, approvalRec);
+        if (
+          activeUidRef.current !== authed.uid ||
+          activeScopeIdRef.current !== ctx.workspaceId
+        ) {
+          clearPendingWriteTimers();
+          resetFirestoreSyncCaches();
+          setApprovedEmailSession(authed, true);
+          legacyCleanedWorkspacesRef.current.clear();
+          activeUidRef.current = authed.uid;
+          activeScopeIdRef.current = ctx.workspaceId;
+          setActiveChildOverrideId(null);
+          onWorkspaceScopeChangeRef.current(ctx.workspaceId);
+        }
+        setOwnApprovalRecord(approvalRec);
         setUser(authed);
+        setWorkspaceCtx(ctx);
         setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
         showToastRef.current(
-          `${authed.email} से साइन इन सफल`,
-          `Signed in as ${authed.email}`
+          ctx.role === 'child_master'
+            ? `${authed.email} · Child Master (${ctx.childMasterName}) सक्रिय`
+            : `${authed.email} से साइन इन सफल`,
+          ctx.role === 'child_master'
+            ? `Signed in as Child Master: ${ctx.childMasterName}`
+            : `Signed in as ${authed.email}`
         );
       }
     } catch (err) {
@@ -628,14 +1034,61 @@ export function useWorkspaceSync({
     } finally {
       setIsLoggingIn(false);
     }
-  }, []);
+  }, [clearPendingWriteTimers]);
 
   const handleGoogleLogin = useCallback(async () => {
     setIsLoggingIn(true);
     try {
       const res = await googleSignIn();
       if (res) {
+        const approvalRec = await ensureAndFetchOwnEmailApproval(res.user);
+        if (approvalRec.status !== 'approved') {
+          clearPendingWriteTimers();
+          resetFirestoreSyncCaches();
+          setApprovedEmailSession(res.user, false);
+          legacyCleanedWorkspacesRef.current.clear();
+          activeUidRef.current = res.user.uid;
+          if (activeScopeIdRef.current !== null) {
+            activeScopeIdRef.current = null;
+            onWorkspaceScopeChangeRef.current(null);
+          }
+          setActiveChildOverrideId(null);
+          setOwnApprovalRecord(approvalRec);
+          setUser(res.user);
+          setWorkspaceCtx(null);
+          setHasWorkspaceToken(Boolean(res.accessToken));
+          setSyncStatus(
+            navigator.onLine
+              ? approvalRec.status === 'rejected'
+                ? 'rejected_approval'
+                : 'pending_approval'
+              : 'offline'
+          );
+          showToastRef.current(
+            `${res.user.email} अभी Pending Approval में है — Master Leader स्वीकृति तक Firestore सिंक बंद है`,
+            `${res.user.email} is Pending Approval — Firestore sync stays disabled until Master Leader approves`
+          );
+          return;
+        }
+
+        setApprovedEmailSession(res.user, true);
+        const ctx = await resolveWorkspaceContext(res.user, null, approvalRec);
+        if (
+          activeUidRef.current !== res.user.uid ||
+          activeScopeIdRef.current !== ctx.workspaceId
+        ) {
+          clearPendingWriteTimers();
+          resetFirestoreSyncCaches();
+          setApprovedEmailSession(res.user, true);
+          legacyCleanedWorkspacesRef.current.clear();
+          activeUidRef.current = res.user.uid;
+          activeScopeIdRef.current = ctx.workspaceId;
+          setActiveChildOverrideId(null);
+          onWorkspaceScopeChangeRef.current(ctx.workspaceId);
+        }
+        setOwnApprovalRecord(approvalRec);
         setUser(res.user);
+        setWorkspaceCtx(ctx);
         setHasWorkspaceToken(Boolean(res.accessToken));
         setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
         showToastRef.current(
@@ -650,17 +1103,25 @@ export function useWorkspaceSync({
     } finally {
       setIsLoggingIn(false);
     }
-  }, []);
+  }, [clearPendingWriteTimers]);
 
   const handleGoogleLogout = useCallback(async () => {
     try {
       await flushPendingWrites();
+      clearPendingWriteTimers();
       await logout();
       resetFirestoreSyncCaches();
+      legacyCleanedWorkspacesRef.current.clear();
+      activeUidRef.current = null;
+      activeScopeIdRef.current = null;
+      setActiveChildOverrideId(null);
+      onWorkspaceScopeChangeRef.current(null);
+      setOwnApprovalRecord(null);
+      setEmailApprovals([]);
       setUser(null);
       setWorkspaceCtx(null);
+      setSubMasters(loadLocalSubMasterRegistry(null));
       setHasWorkspaceToken(false);
-      setAuthorizedMembers([]);
       setSyncStatus('auth_required');
       showToastRef.current('Google से साइन आउट हो गए', 'Signed out of Google');
     } catch (err) {
@@ -668,7 +1129,271 @@ export function useWorkspaceSync({
         err instanceof Error ? err.message : 'Google Sign-Out failed';
       showToastRef.current(message, message);
     }
-  }, [flushPendingWrites]);
+  }, [flushPendingWrites, clearPendingWriteTimers]);
+
+  const registerChildMaster = useCallback(
+    async (input: {
+      name: string;
+      designatedEmail?: string;
+      childPin: string;
+    }): Promise<SubMasterAccount | null> => {
+      if (workspaceCtx?.role === 'child_master' || activeChildOverrideRef.current) {
+        showToastRef.current(
+          'केवल Parent Master Admin ही नया Child Master बना सकते हैं',
+          'Only Parent Master Admin can register Child Master accounts'
+        );
+        return null;
+      }
+
+      const cleanName = input.name.trim();
+      const cleanPin = input.childPin.trim();
+      const cleanEmail = (input.designatedEmail || '').trim().toLowerCase();
+
+      if (!cleanName || cleanPin.length < 4) {
+        showToastRef.current(
+          'कृपया नाम और कम से कम 4 अंकों का Child PIN दर्ज करें',
+          'Please enter Child Master name and at least a 4-character PIN'
+        );
+        return null;
+      }
+
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        showToastRef.current(
+          'कृपया सही Google ईमेल दर्ज करें या खाली छोड़ें',
+          'Please enter a valid Google email or leave it blank'
+        );
+        return null;
+      }
+
+      if (user && isVerifiedGoogleUser(user)) {
+        if (!isEmailApprovedRef.current) {
+          showToastRef.current(
+            'क्लाउड सिंक के लिए पहले Master Leader से ईमेल स्वीकृति आवश्यक है',
+            'Your email is pending Master Leader approval before cloud operations can run'
+          );
+          return null;
+        }
+        beginSyncOp();
+        try {
+          const created = await createSubMasterAccountDoc(user, stateRef.current, {
+            name: cleanName,
+            designatedEmail: cleanEmail,
+            childPin: cleanPin,
+          });
+          setSubMasters((prev) => {
+            const next = [created, ...prev.filter((i) => i.id !== created.id)];
+            saveLocalSubMasterRegistry(toValidDocId(user.uid), next);
+            return next;
+          });
+          endSyncOp(false);
+          showToastRef.current(
+            `Child Master "${cleanName}" रजिस्टर हो गया (अलग वर्कस्पेस तैयार)`,
+            `Registered Child Master "${cleanName}" with isolated workspace`
+          );
+          return created;
+        } catch (err) {
+          endSyncOp(true);
+          const msg = err instanceof Error ? err.message : 'Failed to register Child Master';
+          showToastRef.current(msg, msg);
+          return null;
+        }
+      }
+
+      if (cleanEmail) {
+        showToastRef.current(
+          'अलग Google ईमेल लिंक करने के लिए कृपया पहले Google से साइन इन करें',
+          'Sign in with Google first to designate a separate Google email for a Child Master'
+        );
+        return null;
+      }
+
+      const localId = toValidDocId(
+        `sub_local_${Date.now().toString(36)}_${Math.floor(Math.random() * 10000)}`
+      );
+      const localItem: SubMasterAccount = {
+        id: localId,
+        parentOwnerId: 'guest',
+        parentWorkspaceId: 'guest',
+        name: cleanName,
+        designatedEmail: '',
+        childPin: cleanPin,
+        status: 'active',
+        createdAtMs: Date.now(),
+      };
+      setSubMasters((prev) => {
+        const next = [localItem, ...prev];
+        saveLocalSubMasterRegistry(null, next);
+        return next;
+      });
+      showToastRef.current(
+        `Child Master "${cleanName}" लोकल आइसोलेटेड वर्कस्पेस में जोड़ा गया`,
+        `Added Child Master "${cleanName}" with isolated local workspace`
+      );
+      return localItem;
+    },
+    [user, workspaceCtx, stateRef, beginSyncOp, endSyncOp]
+  );
+
+  const toggleChildMasterStatus = useCallback(
+    async (childId: string) => {
+      const target = subMasters.find((s) => s.id === childId);
+      if (!target) return;
+      const nextStatus: SubMasterStatus =
+        target.status === 'active' ? 'revoked' : 'active';
+
+      if (user && isVerifiedGoogleUser(user)) {
+        if (!isEmailApprovedRef.current) return;
+        beginSyncOp();
+        try {
+          await updateSubMasterAccountStatusDoc(user, target, nextStatus);
+          setSubMasters((prev) => {
+            const next = prev.map((s) =>
+              s.id === childId ? { ...s, status: nextStatus } : s
+            );
+            saveLocalSubMasterRegistry(toValidDocId(user.uid), next);
+            return next;
+          });
+          endSyncOp(false);
+          showToastRef.current(
+            nextStatus === 'active'
+              ? `${target.name} सक्रिय किया गया`
+              : `${target.name} का एक्सेस रद्द किया गया`,
+            nextStatus === 'active'
+              ? `Activated ${target.name}`
+              : `Revoked access for ${target.name}`
+          );
+        } catch (err) {
+          endSyncOp(true);
+          handleFirestoreMutationError(err);
+        }
+        return;
+      }
+
+      setSubMasters((prev) => {
+        const next = prev.map((s) =>
+          s.id === childId ? { ...s, status: nextStatus } : s
+        );
+        saveLocalSubMasterRegistry(null, next);
+        return next;
+      });
+    },
+    [subMasters, user, beginSyncOp, endSyncOp, handleFirestoreMutationError]
+  );
+
+  const removeChildMaster = useCallback(
+    async (childId: string) => {
+      if (user && isVerifiedGoogleUser(user)) {
+        if (!isEmailApprovedRef.current) return;
+        beginSyncOp();
+        try {
+          await deleteSubMasterAccountDoc(user, childId);
+          setSubMasters((prev) => {
+            const next = prev.filter((s) => s.id !== childId);
+            saveLocalSubMasterRegistry(toValidDocId(user.uid), next);
+            return next;
+          });
+          endSyncOp(false);
+          showToastRef.current(
+            'Child Master अकाउंट हटाया गया',
+            'Removed Child Master account'
+          );
+        } catch (err) {
+          endSyncOp(true);
+          handleFirestoreMutationError(err);
+        }
+        return;
+      }
+
+      setSubMasters((prev) => {
+        const next = prev.filter((s) => s.id !== childId);
+        saveLocalSubMasterRegistry(null, next);
+        return next;
+      });
+      showToastRef.current(
+        'Child Master अकाउंट हटाया गया',
+        'Removed Child Master account'
+      );
+    },
+    [user, beginSyncOp, endSyncOp, handleFirestoreMutationError]
+  );
+
+  const switchToChildWorkspace = useCallback(
+    async (child: SubMasterAccount): Promise<boolean> => {
+      if (child.status !== 'active') {
+        showToastRef.current(
+          'यह Child Master अभी निष्क्रिय है',
+          'This Child Master account is currently revoked'
+        );
+        return false;
+      }
+      if (child.designatedEmail) {
+        showToastRef.current(
+          `यह Child Workspace केवल ${child.designatedEmail} के Google Sign-In से खुलेगा (Zero Cross-Access)।`,
+          `This Child Workspace is strictly isolated to ${child.designatedEmail}'s Google sign-in.`
+        );
+        return false;
+      }
+
+      await flushPendingWrites();
+      clearPendingWriteTimers();
+      resetFirestoreSyncCaches();
+      legacyCleanedWorkspacesRef.current.clear();
+
+      if (user && isVerifiedGoogleUser(user)) {
+        if (!isEmailApprovedRef.current) {
+          showToastRef.current(
+            'क्लाउड Child Workspace के लिए पहले Master Leader से ईमेल स्वीकृति आवश्यक है',
+            'Email approval is required before accessing cloud child workspaces'
+          );
+          return false;
+        }
+        setApprovedEmailSession(user, true);
+        const nextCtx = await resolveWorkspaceContext(user, child.id);
+        if (nextCtx.workspaceId !== child.id) {
+          showToastRef.current(
+            'Child Workspace सत्यापित नहीं हो सका',
+            'Could not verify isolated Child Workspace'
+          );
+          return false;
+        }
+        activeScopeIdRef.current = nextCtx.workspaceId;
+        setActiveChildOverrideId(child.id);
+        onWorkspaceScopeChangeRef.current(nextCtx.workspaceId);
+        setWorkspaceCtx(nextCtx);
+        return true;
+      }
+
+      activeScopeIdRef.current = child.id;
+      setActiveChildOverrideId(child.id);
+      onWorkspaceScopeChangeRef.current(child.id);
+      return true;
+    },
+    [user, flushPendingWrites, clearPendingWriteTimers]
+  );
+
+  const exitChildWorkspace = useCallback(async () => {
+    if (workspaceCtx?.role === 'child_master' && workspaceCtx?.designatedEmail) {
+      // Email-isolated Child Master cannot switch into a Parent workspace
+      return;
+    }
+    await flushPendingWrites();
+    clearPendingWriteTimers();
+    resetFirestoreSyncCaches();
+    legacyCleanedWorkspacesRef.current.clear();
+    setActiveChildOverrideId(null);
+
+    if (user && isVerifiedGoogleUser(user) && isEmailApprovedRef.current) {
+      setApprovedEmailSession(user, true);
+      const parentCtx = await resolveWorkspaceContext(user, null);
+      activeScopeIdRef.current = parentCtx.workspaceId;
+      onWorkspaceScopeChangeRef.current(parentCtx.workspaceId);
+      setWorkspaceCtx(parentCtx);
+      return;
+    }
+
+    activeScopeIdRef.current = null;
+    onWorkspaceScopeChangeRef.current(null);
+  }, [user, workspaceCtx, flushPendingWrites, clearPendingWriteTimers]);
 
   const handleAuthError = useCallback((err: unknown) => {
     const errorObj = err as { status?: number; message?: string };
@@ -996,35 +1721,203 @@ export function useWorkspaceSync({
     showToastRef.current('शीट कनेक्शन हटाया गया', 'Disconnected spreadsheet');
   }, [stateRef, setState, syncWorkspaceConfigNow]);
 
-  const isWorkspaceAdmin = Boolean(
-    user && isBootstrappedAdminUser(user)
+  // Backfill legacy approved emails missing masterWorkspaceId (excluding email-isolated Child Masters)
+  useEffect(() => {
+    if (!user || !isMasterEmailAdmin || emailApprovals.length === 0) return;
+    const isolatedChildEmails = new Set(
+      subMasters
+        .map((s) => (s.designatedEmail || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    for (const rec of emailApprovals) {
+      if (rec.status !== 'approved') continue;
+      if (rec.masterWorkspaceId) continue;
+      const emailLower = rec.email.trim().toLowerCase();
+      if (
+        isolatedChildEmails.has(emailLower) ||
+        rec.reviewNote.startsWith('Child Master:')
+      ) {
+        continue;
+      }
+      if (backfilledApprovalKeysRef.current.has(rec.emailKey)) continue;
+      backfilledApprovalKeysRef.current.add(rec.emailKey);
+      void reviewEmailApprovalDoc(user, {
+        email: rec.email,
+        requesterUid: rec.requesterUid,
+        displayName: rec.displayName,
+        status: 'approved',
+        reviewNote: rec.reviewNote,
+        masterWorkspaceId: toValidDocId(user.uid),
+      }).catch(() => {
+        backfilledApprovalKeysRef.current.delete(rec.emailKey);
+      });
+    }
+  }, [user, isMasterEmailAdmin, emailApprovals, subMasters]);
+
+  const approveEmailAddress = useCallback(
+    async (input: {
+      email: string;
+      requesterUid?: string;
+      displayName?: string;
+      reviewNote?: string;
+      masterWorkspaceId?: string;
+    }): Promise<boolean> => {
+      if (!user || !isMasterEmailAdmin) {
+        showToastRef.current(
+          'केवल Master Leader ईमेल स्वीकृत कर सकते हैं',
+          'Only Master Leader can approve emails'
+        );
+        return false;
+      }
+      const cleanEmailLower = input.email.trim().toLowerCase();
+      const isIsolatedChildEmail = subMastersRef.current.some(
+        (s) => (s.designatedEmail || '').trim().toLowerCase() === cleanEmailLower
+      );
+      beginSyncOp();
+      try {
+        await reviewEmailApprovalDoc(user, {
+          ...input,
+          masterWorkspaceId: isIsolatedChildEmail
+            ? ''
+            : input.masterWorkspaceId,
+          status: 'approved',
+        });
+        endSyncOp(false);
+        showToastRef.current(
+          `${input.email} को Firestore सिंक की अनुमति मिल गई`,
+          `Approved ${input.email} for Firestore sync`
+        );
+        return true;
+      } catch (err) {
+        endSyncOp(true);
+        const msg =
+          err instanceof Error ? err.message : 'Failed to approve email';
+        showToastRef.current(msg, msg);
+        return false;
+      }
+    },
+    [user, isMasterEmailAdmin, beginSyncOp, endSyncOp]
   );
+
+  const rejectEmailAddress = useCallback(
+    async (input: {
+      email: string;
+      requesterUid?: string;
+      displayName?: string;
+      reviewNote?: string;
+    }): Promise<boolean> => {
+      if (!user || !isMasterEmailAdmin) {
+        showToastRef.current(
+          'केवल Master Leader ईमेल अस्वीकृत कर सकते हैं',
+          'Only Master Leader can reject emails'
+        );
+        return false;
+      }
+      beginSyncOp();
+      try {
+        await reviewEmailApprovalDoc(user, {
+          ...input,
+          status: 'rejected',
+        });
+        endSyncOp(false);
+        showToastRef.current(
+          `${input.email} का क्लाउड एक्सेस बंद किया गया`,
+          `Revoked / rejected Firestore sync for ${input.email}`
+        );
+        return true;
+      } catch (err) {
+        endSyncOp(true);
+        const msg =
+          err instanceof Error ? err.message : 'Failed to reject email';
+        showToastRef.current(msg, msg);
+        return false;
+      }
+    },
+    [user, isMasterEmailAdmin, beginSyncOp, endSyncOp]
+  );
+
+  const deleteEmailApproval = useCallback(
+    async (emailKey: string): Promise<void> => {
+      if (!user || !isMasterEmailAdmin) return;
+      beginSyncOp();
+      try {
+        await deleteEmailApprovalDoc(user, emailKey);
+        endSyncOp(false);
+        showToastRef.current(
+          'ईमेल रिकॉर्ड हटाया गया',
+          'Removed email approval record'
+        );
+      } catch (err) {
+        endSyncOp(true);
+        handleFirestoreMutationError(err);
+      }
+    },
+    [user, isMasterEmailAdmin, beginSyncOp, endSyncOp, handleFirestoreMutationError]
+  );
+
   const canUseDriveAndSheets = Boolean(
     user && isVerifiedGoogleUser(user) && hasWorkspaceToken && getAccessToken()
   );
 
+  const activeChildMaster = (() => {
+    if (workspaceCtx?.role === 'child_master') {
+      return {
+        id: workspaceCtx.workspaceId,
+        name: workspaceCtx.childMasterName || 'Child Master',
+        childPin: workspaceCtx.childMasterPin || '',
+        isEmailIsolated: Boolean(workspaceCtx.designatedEmail),
+      };
+    }
+    if (!user && activeChildOverrideId) {
+      const found = subMasters.find((s) => s.id === activeChildOverrideId);
+      if (found) {
+        return {
+          id: found.id,
+          name: found.name,
+          childPin: found.childPin,
+          isEmailIsolated: false,
+        };
+      }
+    }
+    return null;
+  })();
+
+  const isChildMasterMode = Boolean(activeChildMaster);
+
   return {
     user,
     workspaceCtx,
-    isWorkspaceAdmin,
+    ownApprovalRecord,
+    emailApprovalStatus,
+    emailApprovals,
+    isMasterEmailAdmin,
+    isEmailApproved,
+    subMasters,
+    activeChildMaster,
+    isChildMasterMode,
     canUseDriveAndSheets,
     syncStatus,
     isLoggingIn,
     isSheetSyncing,
     firestoreQuotaExceeded,
     setFirestoreQuotaExceeded,
-    authorizedMembers,
     handleFirebaseSignIn,
     handleGoogleLogin,
     handleGoogleLogout,
     handleAuthError,
+    approveEmailAddress,
+    rejectEmailAddress,
+    deleteEmailApproval,
+    registerChildMaster,
+    toggleChildMasterStatus,
+    removeChildMaster,
+    switchToChildWorkspace,
+    exitChildWorkspace,
     handleCreateNewSheet,
     handleConnectExistingSheet,
     handlePullFromSheet,
     handleSyncToSheet,
     handleDisconnectSheet,
-    handleAuthorizeTeamMember,
-    handleRevokeTeamMember,
     syncWorkspaceConfigNow,
     scheduleProspectSync,
     syncBatchProspectsNow,
